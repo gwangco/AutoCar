@@ -3,6 +3,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import CompressedImage
 import cv2
 import numpy as np
+import time
 
 class LaneDetector(Node):
     def __init__(self):
@@ -10,78 +11,86 @@ class LaneDetector(Node):
         self.subscription = self.create_subscription(
             CompressedImage, 'image_raw/compressed', self.listener_callback, 10)
         
-        # 960x540 스케일링된 K값
-        scale = 960 / 640
-        self.K = np.array([[396.013*scale, 0.0, 286.071*scale], 
-                           [0.0, 527.673*scale, 253.892*scale], 
+        # 1. 카메라 캘리브레이션 데이터 (기존 유지)
+        sw, sh = 960/640, 540/480
+        self.K = np.array([[396.013035*sw, 0.0, 286.071982*sw],
+                           [0.0, 527.673641*sh, 253.892248*sh],
                            [0.0, 0.0, 1.0]])
         self.D = np.array([-0.344681, 0.141938, 0.003868, -0.001154, 0.0])
 
-        self.win_name = "AI Autonomous Driving - Clean View"
+        # 2. [업데이트] 클릭하신 좌표 기반 BEV 설정
+        # 순서: [좌상, 우상, 우하, 좌하]
+        self.src_pts = np.float32([
+            [243, 313], [670, 298], [890, 533], [60, 539]
+        ])
+        
+        # 변환 후 보여질 영역 (정사각형 가이드)
+        # 960x540 해상도에서 중앙에 직사각형이 오도록 배치
+        self.dst_pts = np.float32([
+            [200, 0], [760, 0], [760, 540], [200, 540]
+        ])
+
+        self.M = cv2.getPerspectiveTransform(self.src_pts, self.dst_pts)
+
+        self.win_name = "AI Race Analysis - Optimized BEV"
         cv2.namedWindow(self.win_name, cv2.WINDOW_NORMAL)
         cv2.setWindowProperty(self.win_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
-
-    def region_of_interest(self, img):
-        h, w = img.shape[:2]
-        mask = np.zeros_like(img)
-        # 하단 차선 영역만 집중 (검은 부분이 잘려나갔으므로 ROI를 다시 정렬)
-        poly = np.array([[(0, h), (int(w*0.05), int(h*0.45)), (int(w*0.95), int(h*0.45)), (w, h)]])
-        cv2.fillPoly(mask, poly, 255)
-        return cv2.bitwise_and(img, mask)
+        
+        self.prev_time = time.time()
 
     def listener_callback(self, data):
+        # 이미지 디코딩
         np_arr = np.frombuffer(data.data, np.uint8)
         frame = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
         if frame is None: return
-        
         h, w = frame.shape[:2]
-        
-        # [해결책] alpha=0으로 설정하여 검은 테두리를 모두 잘라내고(Crop) 유효한 영상만 남깁니다.
-        new_K, roi = cv2.getOptimalNewCameraMatrix(self.K, self.D, (w,h), 0, (w,h))
-        frame = cv2.undistort(frame, self.K, self.D, None, new_K)
-        
-        display_frame = frame.copy()
 
-        # 차선 인식 처리
-        hls = cv2.cvtColor(frame, cv2.COLOR_BGR2HLS)
-        white_mask = cv2.inRange(hls, np.array([0, 165, 0]), np.array([180, 255, 255]))
-        roi_img = self.region_of_interest(white_mask)
-        edges = cv2.Canny(roi_img, 50, 150)
-        lines = cv2.HoughLinesP(edges, 1, np.pi/180, 30, minLineLength=20, maxLineGap=60)
+        # 1. 왜곡 보정 및 버드뷰 변환
+        new_K, _ = cv2.getOptimalNewCameraMatrix(self.K, self.D, (w, h), 0)
+        undist = cv2.undistort(frame, self.K, self.D, None, new_K)
+        bev = cv2.warpPerspective(undist, self.M, (w, h))
 
-        left_pts, right_pts = [], []
+        # 2. 버드뷰 상에서 차선 인식 처리
+        hls = cv2.cvtColor(bev, cv2.COLOR_BGR2HLS)
+        # 흰색 차선 추출 (L 채널 강조)
+        white_mask = cv2.inRange(hls, np.array([0, 160, 0]), np.array([180, 255, 255]))
+        
+        # Hough 변환으로 직선 검출
+        edges = cv2.Canny(white_mask, 50, 150)
+        lines = cv2.HoughLinesP(edges, 1, np.pi/180, 20, minLineLength=30, maxLineGap=100)
+
+        # 3. 데이터 분석 및 시각화
+        display = undist.copy()
+        bev_display = bev.copy()
+        
+        # 원본 영상에 BEV 영역 표시
+        cv2.polylines(display, [self.src_pts.astype(np.int32)], True, (0, 255, 0), 2)
+
+        # BEV 상에서 인식된 선 그리기
+        lane_center = w // 2
         if lines is not None:
             for line in lines:
                 x1, y1, x2, y2 = line[0]
-                slope = (y2-y1)/(x2-x1) if x2!=x1 else 999
-                if slope < -0.2: # 왼쪽
-                    left_pts.extend([x1, x2])
-                    cv2.line(display_frame, (x1, y1), (x2, y2), (255, 0, 0), 2)
-                elif slope > 0.2: # 오른쪽
-                    right_pts.extend([x1, x2])
-                    cv2.line(display_frame, (x1, y1), (x2, y2), (0, 0, 255), 2)
+                cv2.line(bev_display, (x1, y1), (x2, y2), (0, 255, 255), 2)
 
-        # 좌표 계산
-        img_center = w // 2
-        l_pos = int(np.mean(left_pts)) if left_pts else None
-        r_pos = int(np.mean(right_pts)) if right_pts else None
+        # 우측 상단 PIP: 버드뷰 화면
+        mini_bev = cv2.resize(bev_display, (w//4, h//4))
+        display[20:20+h//4, w-w//4-20 : w-20] = mini_bev
+        cv2.rectangle(display, (w-w//4-20, 20), (w-20, 20+h//4), (0, 255, 255), 2)
 
-        if l_pos and r_pos: lane_center, status = (l_pos + r_pos) // 2, "BOTH"
-        elif l_pos: lane_center, status = l_pos + 130, "LEFT"
-        elif r_pos: lane_center, status = r_pos - 130, "RIGHT"
-        else: lane_center, status = img_center, "LOST"
-
-        error = lane_center - img_center
-
-        # 시각화
-        cv2.line(display_frame, (img_center, h), (img_center, h-100), (255, 255, 255), 1)
-        cv2.circle(display_frame, (lane_center, h-60), 15, (0, 255, 255), -1)
+        # 4. 상태 대시보드
+        fps = 1 / (time.time() - self.prev_time)
+        self.prev_time = time.time()
         
-        font = cv2.FONT_HERSHEY_SIMPLEX
-        cv2.putText(display_frame, f"Err: {error}px [{status}]", (30, 60), font, 1.2, (0, 255, 0), 3)
-        cv2.putText(display_frame, f"L:{l_pos} R:{r_pos} T:{lane_center}", (30, 110), font, 0.8, (255, 255, 255), 2)
+        overlay = display.copy()
+        cv2.rectangle(overlay, (0, 0), (300, 130), (0, 0, 0), -1)
+        display = cv2.addWeighted(overlay, 0.4, display, 0.6, 0)
 
-        cv2.imshow(self.win_name, display_frame)
+        cv2.putText(display, f"FPS: {fps:.1f}", (20, 40), 1, 1.2, (255, 255, 255), 1)
+        cv2.putText(display, "BEV MAPPING: READY", (20, 80), 1, 1.2, (0, 255, 0), 1)
+        cv2.putText(display, f"TARGET: {lane_center}", (20, 110), 1, 1.0, (0, 255, 255), 1)
+
+        cv2.imshow(self.win_name, display)
         if cv2.waitKey(1) & 0xFF == ord('q'): rclpy.shutdown()
 
 def main(args=None):
