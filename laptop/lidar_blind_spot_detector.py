@@ -17,7 +17,7 @@ class LidarBlindSpotDetector(Node):
         
         # 2. 가려짐 판단 임계값 (0.2m = 20cm)
         # 라이다 바로 앞을 손으로 가리면 보통 0.15m 이하로 측정됩니다.
-        self.threshold = 0.20 
+        self.threshold = 0.19
         
         self.get_logger().info('라이다 가려짐 감지 노드가 시작되었습니다.')
 
