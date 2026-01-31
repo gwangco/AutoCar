@@ -4,86 +4,100 @@ from sensor_msgs.msg import LaserScan
 import cv2
 import numpy as np
 
-class LidarDistanceRadar(Node):
+class LidarRoiDistance(Node):
     def __init__(self):
-        super().__init__('lidar_distance_radar')
+        super().__init__('lidar_roi_distance')
         self.subscription = self.create_subscription(LaserScan, '/scan', self.scan_callback, 10)
         
-        # 가려짐 판단 기준 (0.25m = 25cm)
-        self.threshold = 0.25 
-        self.win_name = "LiDAR Proximity Radar"
-        self.img_size = 600    # 화면을 조금 더 키웠습니다.
+        # 1. 감지 영역 설정 (미터 단위)
+        self.ROI_FRONT = 0.50  # 전방 50cm 이내
+        self.ROI_SIDE  = 0.20  # 좌우 20cm 이내 (절대값)
+        
+        # 2. 회전 보정 (뒤집힌 라이다 보정용 180도)
+        self.LIDAR_ROTATION = np.pi 
+        
+        self.win_name = "LiDAR ROI Distance"
+        self.img_size = 600
+        self.scale = 500 
         
         cv2.namedWindow(self.win_name)
-        self.get_logger().info('거리 측정 레이더 노드가 시작되었습니다.')
 
     def scan_callback(self, msg):
         canvas = np.zeros((self.img_size, self.img_size, 3), dtype=np.uint8)
-        center = (self.img_size // 2, self.img_size // 2)
+        cx, cy = self.img_size // 2, self.img_size // 2 + 100
         
         ranges = np.array(msg.ranges)
-        # 유효하지 않은 데이터(inf, nan) 처리
-        ranges[np.isnan(ranges) | np.isinf(ranges)] = 12.0 # C1 최대 측정 거리 근처로 설정
+        angles = np.arange(msg.angle_min, msg.angle_max, msg.angle_increment)
         
-        num_points = len(ranges)
-        q = num_points // 4
-        
-        # [수정된 방향 반영] 좌측(LEFT)과 우측(RIGHT) 인덱스 매핑
-        sectors = {
-            "FRONT": np.concatenate((ranges[-q//2:], ranges[:q//2])),
-            "LEFT":  ranges[q//2 : q + q//2],           
-            "BACK":  ranges[q + q//2 : 2*q + q//2],
-            "RIGHT": ranges[2*q + q//2 : 3*q + q//2]    
-        }
-        
-        sector_angles = {
-            "FRONT": (-135, -45), "RIGHT": (-45, 45),
-            "BACK":  (45, 135),   "LEFT":  (135, 225)
-        }
+        min_len = min(len(ranges), len(angles))
+        r = ranges[:min_len]
+        theta = angles[:min_len]
 
-        for name, data in sectors.items():
-            # 1. 해당 구역의 최소 거리 계산
-            min_dist = np.min(data)
+        # 유효 데이터 필터링
+        valid_idx = (r > 0.05) & (r < 2.0) & (np.isfinite(r))
+        r = r[valid_idx]
+        theta = theta[valid_idx]
+
+        # 3. 회전 및 좌표 변환
+        final_theta = theta + self.LIDAR_ROTATION
+        x_points = r * np.cos(final_theta) # x: 전방 거리
+        y_points = r * np.sin(final_theta) # y: 좌우 거리
+
+        detected = False
+        min_distance = 99.0 # 가장 가까운 거리를 찾기 위한 초기값 (충분히 큰 수)
+        
+        # 4. 점 하나하나 확인하며 그리기 & 최단 거리 찾기
+        for x, y in zip(x_points, y_points):
+            u = cx - int(y * self.scale) 
+            v = cy - int(x * self.scale)
             
-            # 2. 색상 결정 (가까울수록 진한 빨간색)
-            if min_dist < self.threshold:
-                color = (0, 0, 255) # 위험 (빨강)
-            elif min_dist < 1.0:
-                color = (0, 165, 255) # 주의 (주황)
+            # 박스 범위 체크 (절대값 사용)
+            if 0 < x < self.ROI_FRONT and abs(y) < self.ROI_SIDE:
+                detected = True
+                
+                # [핵심] 박스 안의 점들 중 '가장 가까운 점(최소 x)' 찾기
+                if x < min_distance:
+                    min_distance = x
+                
+                # 감지된 점은 빨간색
+                if 0 <= u < self.img_size and 0 <= v < self.img_size:
+                    cv2.circle(canvas, (u, v), 2, (0, 0, 255), -1)
             else:
-                color = (0, 255, 0) # 안전 (초록)
-            
-            # 3. 부채꼴 그리기
-            start_angle, end_angle = sector_angles[name]
-            cv2.ellipse(canvas, center, (220, 220), 0, start_angle, end_angle, color, -1)
-            
-            # 4. 거리 텍스트 표시 (cm 단위로 변환하여 출력)
-            # 거리가 10m 이상이면 "Clear"라고 표시
-            dist_text = f"{min_dist*100:.1f} cm" if min_dist < 10.0 else "Clear"
-            
-            text_pos = {
-                "FRONT": (center[0]-50, center[1]-240),
-                "BACK":  (center[0]-50, center[1]+260),
-                "LEFT":  (center[0]-280, center[1]+10),
-                "RIGHT": (center[0]+230, center[1]+10)
-            }
-            
-            # 방향 이름 표시
-            cv2.putText(canvas, name, text_pos[name], cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-            # 실제 거리값 표시 (이름 바로 아래)
-            dist_pos = (text_pos[name][0], text_pos[name][1] + 30)
-            cv2.putText(canvas, dist_text, dist_pos, cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 1)
+                # 안전한 점은 초록색
+                if 0 <= u < self.img_size and 0 <= v < self.img_size:
+                    cv2.circle(canvas, (u, v), 1, (0, 255, 0), -1)
 
-        # 중앙 로봇 표시
-        cv2.circle(canvas, center, 40, (255, 255, 255), 2)
-        cv2.putText(canvas, "ROBOT", (center[0]-30, center[1]+5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-
+        # 5. 박스 및 텍스트 그리기
+        box_x1 = cx - int(self.ROI_SIDE * self.scale)
+        box_x2 = cx + int(self.ROI_SIDE * self.scale)
+        box_y1 = cy - int(self.ROI_FRONT * self.scale)
+        box_y2 = cy 
+        
+        box_color = (0, 0, 255) if detected else (255, 255, 0) # 감지 시 빨강
+        cv2.rectangle(canvas, (box_x1, box_y1), (box_x2, box_y2), box_color, 2)
+        
+        # [결과 출력] 거리 표시
+        if detected:
+            # m -> cm 변환
+            dist_cm = min_distance * 100 
+            status_text = f"DIST: {dist_cm:.1f} cm"
+            text_color = (0, 0, 255) # 빨강 텍스트
+        else:
+            status_text = "SAFE ZONE"
+            text_color = (0, 255, 0) # 초록 텍스트
+            
+        cv2.putText(canvas, status_text, (cx - 100, cy + 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, text_color, 2)
+        
+        # 로봇 위치
+        cv2.circle(canvas, (cx, cy), 8, (255, 255, 255), -1)
+        cv2.circle(canvas, (cx, cy-15), 4, (0, 0, 255), -1) 
+        
         cv2.imshow(self.win_name, canvas)
         cv2.waitKey(1)
 
 def main(args=None):
     rclpy.init(args=args)
-    node = LidarDistanceRadar()
+    node = LidarRoiDistance()
     try: rclpy.spin(node)
     except KeyboardInterrupt: pass
     finally:
