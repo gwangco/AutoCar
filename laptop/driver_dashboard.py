@@ -29,19 +29,16 @@ class DriverDashboard(Node):
         self.K = np.array([[396.013*sw, 0.0, 286.071*sw], [0.0, 527.673*sh, 253.892*sh], [0.0, 0.0, 1.0]])
         self.D = np.array([-0.344681, 0.141938, 0.003868, -0.001154, 0.0])
         
-        # [핵심 수정] 검은 여백 제거를 위해 Destination을 화면 전체 크기로 확장
-        # 960x540 해상도 전체를 사용합니다.
+        # 화면 전체 크기
         self.output_w = 960
         self.output_h = 540
         self.dst_pts = np.float32([
-            [0, 0],                 # 좌상단 (0, 0)
-            [self.output_w, 0],     # 우상단 (꽉 채움)
-            [self.output_w, self.output_h], # 우하단
-            [0, self.output_h]      # 좌하단
+            [0, 0],
+            [self.output_w, 0],
+            [self.output_w, self.output_h],
+            [0, self.output_h]
         ])
         
-        # 화면이 넓어졌으므로 cm/px 비율도 다시 계산 (전체 폭 30cm 가정 시)
-        # 실제 도로 폭에 맞춰 30.0 부분을 조절하세요.
         self.cm_per_px = 30.0 / self.output_w 
 
         # 3. 라이다 설정
@@ -50,16 +47,14 @@ class DriverDashboard(Node):
         self.LIDAR_ROTATION = np.pi
         self.lidar_scale = 500
         
-        # 라이다 뷰 (PiP용)
+        # 라이다 뷰
         self.lidar_size = 540
         self.lidar_view = np.zeros((self.lidar_size, self.lidar_size, 3), dtype=np.uint8)
         self.lidar_center = (self.lidar_size // 2, self.lidar_size // 2 + 100)
         
         # 4. 윈도우 설정
-        self.win_name = "Full Screen Dashboard"
+        self.win_name = "AI Driver Dashboard (Final)"
         cv2.namedWindow(self.win_name, cv2.WINDOW_NORMAL)
-        
-        # 초기 창 크기를 영상 비율(16:9)에 맞춰 설정
         cv2.resizeWindow(self.win_name, 1280, 720)
         
         self.init_trackbars()
@@ -69,7 +64,6 @@ class DriverDashboard(Node):
         self.is_fullscreen = False
 
     def init_trackbars(self):
-        # 트랙바 초기값 (공유해주신 사진 기준)
         cv2.createTrackbar("Top Width", self.win_name, 600, 800, self.nothing)
         cv2.createTrackbar("Btm Width", self.win_name, 471, 800, self.nothing)
         cv2.createTrackbar("Top Y",     self.win_name, 268, 540, self.nothing)
@@ -117,8 +111,13 @@ class DriverDashboard(Node):
         color = (0, 0, 255) if detected else (255, 255, 0)
         cv2.rectangle(self.lidar_view, (cx - bx, cy - by), (cx + bx, cy), color, 2)
         
+        # [수정됨] 거리(cm) 텍스트 복구
         if detected:
-            cv2.putText(self.lidar_view, "STOP!", (cx-60, cy+50), 1, 1.5, color, 3)
+            # 글자가 너무 길면 잘릴 수 있으니 위치를 조금 조정하고 크기를 맞춤
+            text = f"STOP! {min_dist*100:.1f}cm"
+            cv2.putText(self.lidar_view, text, (cx-90, cy+50), cv2.FONT_HERSHEY_SIMPLEX, 1.2, color, 3)
+        else:
+            cv2.putText(self.lidar_view, "SAFE", (cx-40, cy+50), cv2.FONT_HERSHEY_SIMPLEX, 1.2, color, 2)
         
         cv2.circle(self.lidar_view, (cx, cy), 10, (255, 255, 255), -1)
 
@@ -134,7 +133,6 @@ class DriverDashboard(Node):
             h, w = raw.shape[:2]
             cx = w // 2
 
-            # 트랙바 값 읽기
             w_top = cv2.getTrackbarPos("Top Width", self.win_name)
             w_btm = cv2.getTrackbarPos("Btm Width", self.win_name)
             y_top = cv2.getTrackbarPos("Top Y",     self.win_name)
@@ -144,18 +142,13 @@ class DriverDashboard(Node):
                 [cx - w_top, y_top], [cx + w_top, y_top], 
                 [cx + w_btm, y_btm], [cx - w_btm, y_btm]
             ])
-            
-            # [변환 행렬] src_pts 영역을 dst_pts(화면 전체)로 늘립니다.
             M = cv2.getPerspectiveTransform(src_pts, self.dst_pts)
 
             gpu_frame = cv2.UMat(raw)
             new_K, _ = cv2.getOptimalNewCameraMatrix(self.K, self.D, (w, h), 0)
             undist = cv2.undistort(gpu_frame, self.K, self.D, None, new_K)
-            
-            # 화면 전체(self.output_w, self.output_h)로 워핑
             bev = cv2.warpPerspective(undist, M, (self.output_w, self.output_h))
 
-            # 차선 인식 로직
             hls = cv2.cvtColor(bev, cv2.COLOR_BGR2HLS)
             mask = cv2.inRange(hls, np.array([0, 160, 0]), np.array([180, 255, 255]))
             mask_np = mask.get()
@@ -164,15 +157,12 @@ class DriverDashboard(Node):
             l_x = np.argmax(hist[:mid])
             r_x = np.argmax(hist[mid:]) + mid
             lane_center = (l_x + r_x) / 2
-            
-            # 오차 계산 (화면 중심 기준)
             error_cm = (lane_center - self.output_w/2) * self.cm_per_px
 
-            # 결과 그리기
             final_view = bev.get()
-            cv2.line(final_view, (int(lane_center), 0), (int(lane_center), h), (0, 255, 0), 5) # 차선 더 굵게
+            cv2.line(final_view, (int(lane_center), 0), (int(lane_center), h), (0, 255, 0), 5)
 
-            # PiP (우측 하단)
+            # PiP Overlay
             pip_h = int(h * 0.35)
             pip_w = pip_h
             lidar_small = cv2.resize(self.lidar_view, (pip_w, pip_h))
@@ -183,7 +173,6 @@ class DriverDashboard(Node):
             if x_start > 0 and y_start > 0:
                 final_view[y_start:y_start+pip_h, x_start:x_start+pip_w] = lidar_small
 
-            # 텍스트 정보
             fps = 1 / (time.time() - self.prev_time)
             self.prev_time = time.time()
             cv2.putText(final_view, f"FPS: {fps:.1f}", (30, 50), 1, 1.5, (255, 255, 255), 2)
