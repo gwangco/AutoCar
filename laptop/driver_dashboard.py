@@ -46,17 +46,22 @@ class DriverDashboardHorizon(Node):
         self.detected = False
 
         # 윈도우 및 트랙바
-        self.win_name = "Sensor Fusion + Horizon Limit"
+        self.win_name = "Sensor Fusion Dashboard"
         cv2.namedWindow(self.win_name, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_name, 1280, 720)
         
+        # 디버깅용 마스크 창
+        self.win_mask = "Lane Mask Debug"
+        cv2.namedWindow(self.win_mask, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(self.win_mask, 480, 270)
+
         self.init_trackbars()
         
         self.is_processing = False
         self.prev_time = time.time()
 
     def init_trackbars(self):
-        # 1) BEV 변환 설정 (기존값 유지)
+        # 1) BEV 변환 설정
         cv2.createTrackbar("Top Width", self.win_name, 600, 800, self.nothing)
         cv2.createTrackbar("Btm Width", self.win_name, 471, 800, self.nothing)
         cv2.createTrackbar("Top Y",     self.win_name, 268, 540, self.nothing)
@@ -67,9 +72,16 @@ class DriverDashboardHorizon(Node):
         cv2.createTrackbar("Fusion X", self.win_name, 480, 1000, self.nothing)
         cv2.createTrackbar("Fusion Y", self.win_name, 500, 1000, self.nothing)
         
-        # 3) [NEW] 지평선(유효 거리) 설정
-        # 0 ~ 300px 까지 화면 상단을 잘라낼 수 있음
+        # 3) 지평선 설정
         cv2.createTrackbar("Horizon Cut", self.win_name, 0, 300, self.nothing)
+
+        # 4) 차선 인식 (노란색 HSV) 설정 - 사진 기반 최적값 반영
+        cv2.createTrackbar("Lane H Min", self.win_name, 15, 179, self.nothing)
+        cv2.createTrackbar("Lane H Max", self.win_name, 45, 179, self.nothing)
+        cv2.createTrackbar("Lane S Min", self.win_name, 36, 255, self.nothing) 
+        cv2.createTrackbar("Lane S Max", self.win_name, 255, 255, self.nothing)
+        cv2.createTrackbar("Lane V Min", self.win_name, 145, 255, self.nothing) 
+        cv2.createTrackbar("Lane V Max", self.win_name, 255, 255, self.nothing)
 
     def nothing(self, x): pass
 
@@ -125,19 +137,71 @@ class DriverDashboardHorizon(Node):
             bev = cv2.warpPerspective(undist, M, (self.output_w, self.output_h))
             final_view = bev.get()
 
-            # [핵심 기능] 지평선 마스킹 (Horizon Masking)
+            # --- [기능 1] 지평선 마스킹 ---
             horizon_y = cv2.getTrackbarPos("Horizon Cut", self.win_name)
-            
             if horizon_y > 0:
-                # 1. 상단 영역을 검은색으로 칠하기 (데이터 무시)
                 cv2.rectangle(final_view, (0, 0), (self.output_w, horizon_y), (0, 0, 0), -1)
-                
-                # 2. 경계선 그리기 (빨간 점선 효과)
                 cv2.line(final_view, (0, horizon_y), (self.output_w, horizon_y), (0, 0, 255), 2)
-                cv2.putText(final_view, "MAX RANGE LIMIT", (10, horizon_y - 10), 
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
 
-            # 퓨전: 라이다 점 그리기
+            # --- [기능 2] 차선 인식 및 시각화 강화 ---
+            final_view_blurred = cv2.GaussianBlur(final_view, (5, 5), 0)
+            hsv = cv2.cvtColor(final_view_blurred, cv2.COLOR_BGR2HSV)
+            
+            h_min = cv2.getTrackbarPos("Lane H Min", self.win_name)
+            h_max = cv2.getTrackbarPos("Lane H Max", self.win_name)
+            s_min = cv2.getTrackbarPos("Lane S Min", self.win_name)
+            s_max = cv2.getTrackbarPos("Lane S Max", self.win_name)
+            v_min = cv2.getTrackbarPos("Lane V Min", self.win_name)
+            v_max = cv2.getTrackbarPos("Lane V Max", self.win_name)
+
+            lower_yellow = np.array([h_min, s_min, v_min])
+            upper_yellow = np.array([h_max, s_max, v_max])
+            lane_mask = cv2.inRange(hsv, lower_yellow, upper_yellow)
+            
+            cv2.imshow(self.win_mask, lane_mask) # 디버그 창 업데이트
+
+            # 노이즈 제거
+            kernel = np.ones((5, 5), np.uint8)
+            lane_mask = cv2.morphologyEx(lane_mask, cv2.MORPH_OPEN, kernel)
+            lane_mask = cv2.morphologyEx(lane_mask, cv2.MORPH_CLOSE, kernel)
+            
+            # 윤곽선 찾기
+            contours, _ = cv2.findContours(lane_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            
+            lane_overlay = final_view.copy()
+            lane_count = 0
+            
+            for cnt in contours:
+                area = cv2.contourArea(cnt)
+                if area > 400: # 너무 작은 노이즈는 패스
+                    lane_count += 1
+                    
+                    # 1. 내부 채우기 (초록색)
+                    cv2.drawContours(lane_overlay, [cnt], -1, (0, 255, 0), -1)
+                    
+                    # 2. 바운딩 박스 그리기 (파란색 네모) - 인식 범위 확인용
+                    x, y, w_box, h_box = cv2.boundingRect(cnt)
+                    cv2.rectangle(final_view, (x, y), (x + w_box, y + h_box), (255, 0, 0), 2)
+                    
+                    # 3. 중심점(Centroid) 계산 및 그리기 (빨간 점) - 위치 정확도 확인용
+                    M_moments = cv2.moments(cnt)
+                    if M_moments["m00"] != 0:
+                        cx_blob = int(M_moments["m10"] / M_moments["m00"])
+                        cy_blob = int(M_moments["m01"] / M_moments["m00"])
+                        cv2.circle(final_view, (cx_blob, cy_blob), 7, (0, 0, 255), -1) # 빨간 큰 점
+                        cv2.putText(final_view, "LANE", (x, y - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 0), 1)
+
+            # 반투명 합성
+            alpha = 0.4
+            cv2.addWeighted(lane_overlay, alpha, final_view, 1 - alpha, 0, final_view)
+
+            # --- 상태 텍스트 표시 ---
+            status_color = (0, 255, 0) if lane_count > 0 else (0, 0, 255)
+            status_text = f"Lanes Detected: {lane_count}"
+            cv2.putText(final_view, status_text, (30, 90 + horizon_y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, status_color, 2)
+
+
+            # --- [기능 3] 퓨전: 라이다 점 그리기 ---
             scale = cv2.getTrackbarPos("Fusion Scale", self.win_name)
             offset_x = cv2.getTrackbarPos("Fusion X", self.win_name) - 500
             offset_y = cv2.getTrackbarPos("Fusion Y", self.win_name) - 500
@@ -148,7 +212,6 @@ class DriverDashboardHorizon(Node):
             roi_w_px = int(self.ROI_SIDE * scale)
             roi_h_px = int(self.ROI_FRONT * scale)
             
-            # ROI 박스 (지평선 아래에 있을 때만 그리기)
             if lidar_bottom_y - roi_h_px > horizon_y:
                 box_color = (0, 0, 255) if self.detected else (255, 255, 0)
                 cv2.rectangle(final_view, 
@@ -160,14 +223,13 @@ class DriverDashboardHorizon(Node):
                 u = int(lidar_center_x - (y * scale))
                 v = int(lidar_bottom_y - (x * scale))
                 
-                # [중요] 지평선 아래에 있는 유효한 점만 그립니다.
                 if 0 <= u < self.output_w and horizon_y < v < self.output_h:
                     if 0 < x < self.ROI_FRONT and abs(y) < self.ROI_SIDE:
                         cv2.circle(final_view, (u, v), 4, (0, 0, 255), -1)
                     else:
                         cv2.circle(final_view, (u, v), 3, (0, 255, 0), -1)
 
-            # 정보 텍스트
+            # STOP 경고
             if self.detected:
                 cv2.putText(final_view, f"STOP! {self.min_dist*100:.1f}cm", 
                            (self.output_w//2 - 100, self.output_h//2), 
@@ -175,7 +237,7 @@ class DriverDashboardHorizon(Node):
 
             fps = 1 / (time.time() - self.prev_time)
             self.prev_time = time.time()
-            cv2.putText(final_view, f"FPS: {fps:.1f}", (30, 50 + horizon_y), 1, 1.2, (255, 255, 255), 2) # 텍스트도 내려줌
+            cv2.putText(final_view, f"FPS: {fps:.1f}", (30, 50 + horizon_y), 1, 1.2, (255, 255, 255), 2)
 
             cv2.imshow(self.win_name, final_view)
             
