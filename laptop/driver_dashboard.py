@@ -6,11 +6,11 @@ import cv2
 import numpy as np
 import time
 
-class DriverDashboard(Node):
+class DriverDashboardHorizon(Node):
     def __init__(self):
-        super().__init__('driver_dashboard')
+        super().__init__('driver_dashboard_horizon')
         
-        # 1. QoS 설정
+        # QoS 설정
         qos_profile = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
             history=HistoryPolicy.KEEP_LAST,
@@ -24,36 +24,29 @@ class DriverDashboard(Node):
 
         cv2.ocl.setUseOpenCL(True)
         
-        # 2. 카메라 파라미터
+        # 카메라 파라미터
         sw, sh = 960/640, 540/480
         self.K = np.array([[396.013*sw, 0.0, 286.071*sw], [0.0, 527.673*sh, 253.892*sh], [0.0, 0.0, 1.0]])
         self.D = np.array([-0.344681, 0.141938, 0.003868, -0.001154, 0.0])
         
-        # 화면 전체 크기
+        # 전체 화면 BEV 설정
         self.output_w = 960
         self.output_h = 540
         self.dst_pts = np.float32([
-            [0, 0],
-            [self.output_w, 0],
-            [self.output_w, self.output_h],
-            [0, self.output_h]
+            [0, 0], [self.output_w, 0],
+            [self.output_w, self.output_h], [0, self.output_h]
         ])
         
-        self.cm_per_px = 30.0 / self.output_w 
-
-        # 3. 라이다 설정
+        # 라이다 설정
         self.ROI_FRONT = 0.50
         self.ROI_SIDE  = 0.20
-        self.LIDAR_ROTATION = np.pi
-        self.lidar_scale = 500
-        
-        # 라이다 뷰
-        self.lidar_size = 540
-        self.lidar_view = np.zeros((self.lidar_size, self.lidar_size, 3), dtype=np.uint8)
-        self.lidar_center = (self.lidar_size // 2, self.lidar_size // 2 + 100)
-        
-        # 4. 윈도우 설정
-        self.win_name = "AI Driver Dashboard (Final)"
+        self.LIDAR_ROTATION = np.pi 
+        self.lidar_points = [] 
+        self.min_dist = 99.0
+        self.detected = False
+
+        # 윈도우 및 트랙바
+        self.win_name = "Sensor Fusion + Horizon Limit"
         cv2.namedWindow(self.win_name, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_name, 1280, 720)
         
@@ -61,19 +54,26 @@ class DriverDashboard(Node):
         
         self.is_processing = False
         self.prev_time = time.time()
-        self.is_fullscreen = False
 
     def init_trackbars(self):
+        # 1) BEV 변환 설정 (기존값 유지)
         cv2.createTrackbar("Top Width", self.win_name, 600, 800, self.nothing)
         cv2.createTrackbar("Btm Width", self.win_name, 471, 800, self.nothing)
         cv2.createTrackbar("Top Y",     self.win_name, 268, 540, self.nothing)
         cv2.createTrackbar("Btm Y",     self.win_name, 539, 540, self.nothing)
+        
+        # 2) 센서 퓨전 설정
+        cv2.createTrackbar("Fusion Scale", self.win_name, 500, 1000, self.nothing)
+        cv2.createTrackbar("Fusion X", self.win_name, 480, 1000, self.nothing)
+        cv2.createTrackbar("Fusion Y", self.win_name, 500, 1000, self.nothing)
+        
+        # 3) [NEW] 지평선(유효 거리) 설정
+        # 0 ~ 300px 까지 화면 상단을 잘라낼 수 있음
+        cv2.createTrackbar("Horizon Cut", self.win_name, 0, 300, self.nothing)
 
     def nothing(self, x): pass
 
     def lidar_callback(self, msg):
-        self.lidar_view.fill(0)
-        
         ranges = np.array(msg.ranges)
         angles = np.linspace(msg.angle_min, msg.angle_max, len(ranges))
         valid = (ranges > 0.05) & (ranges < 2.0) & (np.isfinite(ranges))
@@ -82,44 +82,18 @@ class DriverDashboard(Node):
         
         x_pts = r * np.cos(theta)
         y_pts = r * np.sin(theta)
-
-        cx, cy = self.lidar_center
-        detected = False
-        min_dist = 99.0
-
-        u_pts = cx - (y_pts * self.lidar_scale).astype(int)
-        v_pts = cy - (x_pts * self.lidar_scale).astype(int)
-
-        mask_u = (u_pts >= 0) & (u_pts < self.lidar_size)
-        mask_v = (v_pts >= 0) & (v_pts < self.lidar_size)
-        valid_pts = mask_u & mask_v
         
-        u_valid, v_valid = u_pts[valid_pts], v_pts[valid_pts]
-        x_valid, y_valid = x_pts[valid_pts], y_pts[valid_pts]
-
-        for i in range(len(u_valid)):
-            u, v, x, y = u_valid[i], v_valid[i], x_valid[i], y_valid[i]
+        self.detected = False
+        self.min_dist = 99.0
+        
+        points = []
+        for i in range(len(x_pts)):
+            x, y = x_pts[i], y_pts[i]
+            points.append((x, y))
             if 0 < x < self.ROI_FRONT and abs(y) < self.ROI_SIDE:
-                detected = True
-                if x < min_dist: min_dist = x
-                cv2.circle(self.lidar_view, (u, v), 5, (0, 0, 255), -1)
-            else:
-                cv2.circle(self.lidar_view, (u, v), 3, (0, 255, 0), -1)
-
-        bx = int(self.ROI_SIDE * self.lidar_scale)
-        by = int(self.ROI_FRONT * self.lidar_scale)
-        color = (0, 0, 255) if detected else (255, 255, 0)
-        cv2.rectangle(self.lidar_view, (cx - bx, cy - by), (cx + bx, cy), color, 2)
-        
-        # [수정됨] 거리(cm) 텍스트 복구
-        if detected:
-            # 글자가 너무 길면 잘릴 수 있으니 위치를 조금 조정하고 크기를 맞춤
-            text = f"STOP! {min_dist*100:.1f}cm"
-            cv2.putText(self.lidar_view, text, (cx-90, cy+50), cv2.FONT_HERSHEY_SIMPLEX, 1.2, color, 3)
-        else:
-            cv2.putText(self.lidar_view, "SAFE", (cx-40, cy+50), cv2.FONT_HERSHEY_SIMPLEX, 1.2, color, 2)
-        
-        cv2.circle(self.lidar_view, (cx, cy), 10, (255, 255, 255), -1)
+                self.detected = True
+                if x < self.min_dist: self.min_dist = x
+        self.lidar_points = points
 
     def cam_callback(self, data):
         if self.is_processing: return
@@ -133,6 +107,7 @@ class DriverDashboard(Node):
             h, w = raw.shape[:2]
             cx = w // 2
 
+            # BEV 변환
             w_top = cv2.getTrackbarPos("Top Width", self.win_name)
             w_btm = cv2.getTrackbarPos("Btm Width", self.win_name)
             y_top = cv2.getTrackbarPos("Top Y",     self.win_name)
@@ -148,53 +123,71 @@ class DriverDashboard(Node):
             new_K, _ = cv2.getOptimalNewCameraMatrix(self.K, self.D, (w, h), 0)
             undist = cv2.undistort(gpu_frame, self.K, self.D, None, new_K)
             bev = cv2.warpPerspective(undist, M, (self.output_w, self.output_h))
-
-            hls = cv2.cvtColor(bev, cv2.COLOR_BGR2HLS)
-            mask = cv2.inRange(hls, np.array([0, 160, 0]), np.array([180, 255, 255]))
-            mask_np = mask.get()
-            hist = np.sum(mask_np[int(h*0.7):, :], axis=0)
-            mid = len(hist) // 2
-            l_x = np.argmax(hist[:mid])
-            r_x = np.argmax(hist[mid:]) + mid
-            lane_center = (l_x + r_x) / 2
-            error_cm = (lane_center - self.output_w/2) * self.cm_per_px
-
             final_view = bev.get()
-            cv2.line(final_view, (int(lane_center), 0), (int(lane_center), h), (0, 255, 0), 5)
 
-            # PiP Overlay
-            pip_h = int(h * 0.35)
-            pip_w = pip_h
-            lidar_small = cv2.resize(self.lidar_view, (pip_w, pip_h))
-            cv2.rectangle(lidar_small, (0,0), (pip_w-1, pip_h-1), (255,255,255), 2)
+            # [핵심 기능] 지평선 마스킹 (Horizon Masking)
+            horizon_y = cv2.getTrackbarPos("Horizon Cut", self.win_name)
             
-            y_start = h - pip_h - 20
-            x_start = w - pip_w - 20
-            if x_start > 0 and y_start > 0:
-                final_view[y_start:y_start+pip_h, x_start:x_start+pip_w] = lidar_small
+            if horizon_y > 0:
+                # 1. 상단 영역을 검은색으로 칠하기 (데이터 무시)
+                cv2.rectangle(final_view, (0, 0), (self.output_w, horizon_y), (0, 0, 0), -1)
+                
+                # 2. 경계선 그리기 (빨간 점선 효과)
+                cv2.line(final_view, (0, horizon_y), (self.output_w, horizon_y), (0, 0, 255), 2)
+                cv2.putText(final_view, "MAX RANGE LIMIT", (10, horizon_y - 10), 
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
+
+            # 퓨전: 라이다 점 그리기
+            scale = cv2.getTrackbarPos("Fusion Scale", self.win_name)
+            offset_x = cv2.getTrackbarPos("Fusion X", self.win_name) - 500
+            offset_y = cv2.getTrackbarPos("Fusion Y", self.win_name) - 500
+
+            lidar_center_x = self.output_w // 2 + offset_x
+            lidar_bottom_y = self.output_h + offset_y
+
+            roi_w_px = int(self.ROI_SIDE * scale)
+            roi_h_px = int(self.ROI_FRONT * scale)
+            
+            # ROI 박스 (지평선 아래에 있을 때만 그리기)
+            if lidar_bottom_y - roi_h_px > horizon_y:
+                box_color = (0, 0, 255) if self.detected else (255, 255, 0)
+                cv2.rectangle(final_view, 
+                            (lidar_center_x - roi_w_px, lidar_bottom_y - roi_h_px),
+                            (lidar_center_x + roi_w_px, lidar_bottom_y),
+                            box_color, 2)
+
+            for x, y in self.lidar_points:
+                u = int(lidar_center_x - (y * scale))
+                v = int(lidar_bottom_y - (x * scale))
+                
+                # [중요] 지평선 아래에 있는 유효한 점만 그립니다.
+                if 0 <= u < self.output_w and horizon_y < v < self.output_h:
+                    if 0 < x < self.ROI_FRONT and abs(y) < self.ROI_SIDE:
+                        cv2.circle(final_view, (u, v), 4, (0, 0, 255), -1)
+                    else:
+                        cv2.circle(final_view, (u, v), 3, (0, 255, 0), -1)
+
+            # 정보 텍스트
+            if self.detected:
+                cv2.putText(final_view, f"STOP! {self.min_dist*100:.1f}cm", 
+                           (self.output_w//2 - 100, self.output_h//2), 
+                           cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 255), 3)
 
             fps = 1 / (time.time() - self.prev_time)
             self.prev_time = time.time()
-            cv2.putText(final_view, f"FPS: {fps:.1f}", (30, 50), 1, 1.5, (255, 255, 255), 2)
-            cv2.putText(final_view, f"ERR: {error_cm:+.1f}cm", (30, 100), 1, 2.0, (0, 255, 0), 3)
+            cv2.putText(final_view, f"FPS: {fps:.1f}", (30, 50 + horizon_y), 1, 1.2, (255, 255, 255), 2) # 텍스트도 내려줌
 
             cv2.imshow(self.win_name, final_view)
             
             key = cv2.waitKey(1) & 0xFF
             if key == ord('q'): rclpy.shutdown()
-            elif key == ord('f'):
-                self.is_fullscreen = not self.is_fullscreen
-                if self.is_fullscreen:
-                    cv2.setWindowProperty(self.win_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
-                else:
-                    cv2.setWindowProperty(self.win_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL)
-                    
+
         finally:
             self.is_processing = False
 
 def main(args=None):
     rclpy.init(args=args)
-    node = DriverDashboard()
+    node = DriverDashboardHorizon()
     try: rclpy.spin(node)
     except KeyboardInterrupt: pass
     finally:
