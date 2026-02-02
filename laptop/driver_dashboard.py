@@ -57,23 +57,34 @@ class DriverDashboardHorizon(Node):
 
     def init_trackbars(self):
         win = self.win_settings
-        cv2.createTrackbar("Top Width", win, 600, 800, lambda x: None)
-        cv2.createTrackbar("Btm Width", win, 471, 800, lambda x: None)
-        cv2.createTrackbar("Top Y", win, 268, 540, lambda x: None)
-        cv2.createTrackbar("Btm Y", win, 539, 540, lambda x: None)
-        cv2.createTrackbar("Fusion Scale", win, 500, 1000, lambda x: None)
-        cv2.createTrackbar("Fusion X", win, 480, 1000, lambda x: None)
-        cv2.createTrackbar("Fusion Y", win, 500, 1000, lambda x: None)
-        cv2.createTrackbar("Horizon Cut", win, 0, 400, lambda x: None)
-        cv2.createTrackbar("ROI Front(cm)", win, 80, 200, lambda x: None)
-        cv2.createTrackbar("ROI Side(cm)", win, 30, 100, lambda x: None)
-        cv2.createTrackbar("Lidar Rot 180", win, 1, 1, lambda x: None)
-        cv2.createTrackbar("Lane H Min", win, 15, 179, lambda x: None)
-        cv2.createTrackbar("Lane H Max", win, 45, 179, lambda x: None)
-        cv2.createTrackbar("Lane S Min", win, 36, 255, lambda x: None)
-        cv2.createTrackbar("Lane S Max", win, 255, 255, lambda x: None)
-        cv2.createTrackbar("Lane V Min", win, 145, 255, lambda x: None)
-        cv2.createTrackbar("Lane V Max", win, 255, 255, lambda x: None)
+        
+        # 1. View Transform (시점 변환) - "View"로 통일
+        cv2.createTrackbar("View Top W", win, 600, 800, lambda x: None)
+        cv2.createTrackbar("View Btm W", win, 471, 800, lambda x: None)
+        cv2.createTrackbar("View Top Y", win, 268, 540, lambda x: None)
+        cv2.createTrackbar("View Btm Y", win, 539, 540, lambda x: None)
+        
+        # 2. Lidar Fusion (센서 융합) - "Lidar"와 "Zoom/Move" 사용
+        cv2.createTrackbar("Lidar Zoom", win, 500, 1000, lambda x: None)   # Scale
+        cv2.createTrackbar("Lidar Move X", win, 480, 1000, lambda x: None) # Pos X
+        cv2.createTrackbar("Lidar Move Y", win, 500, 1000, lambda x: None) # Pos Y
+        
+        # 3. Warnings & Settings (경고 설정)
+        cv2.createTrackbar("Cut Sky", win, 0, 400, lambda x: None)        # Horizon Cut
+        cv2.createTrackbar("Warn Dist", win, 80, 200, lambda x: None)     # ROI Front
+        cv2.createTrackbar("Warn Width", win, 30, 100, lambda x: None)    # ROI Side
+        cv2.createTrackbar("Lidar Flip", win, 1, 1, lambda x: None)       # 180 Rotation
+        
+        # 4. Lane Detection (차선 인식) - H/S/V를 쉬운 단어로 표현
+        # H(색상) -> Color
+        cv2.createTrackbar("Lane Color Min", win, 15, 179, lambda x: None)
+        cv2.createTrackbar("Lane Color Max", win, 45, 179, lambda x: None)
+        # S(채도) -> Vivid (선명도)
+        cv2.createTrackbar("Lane Vivid Min", win, 36, 255, lambda x: None)
+        cv2.createTrackbar("Lane Vivid Max", win, 255, 255, lambda x: None)
+        # V(명도) -> Light (밝기)
+        cv2.createTrackbar("Lane Light Min", win, 145, 255, lambda x: None)
+        cv2.createTrackbar("Lane Light Max", win, 255, 255, lambda x: None)
 
     def cam_callback(self, data):
         np_arr = np.frombuffer(data.data, np.uint8)
@@ -92,10 +103,11 @@ class DriverDashboardHorizon(Node):
         cx = w // 2
         win = self.win_settings
 
-        w_top = cv2.getTrackbarPos("Top Width", win)
-        w_btm = cv2.getTrackbarPos("Btm Width", win)
-        y_top = cv2.getTrackbarPos("Top Y", win)
-        y_btm = cv2.getTrackbarPos("Btm Y", win)
+        # 변경된 영어 이름으로 값 가져오기
+        w_top = cv2.getTrackbarPos("View Top W", win)
+        w_btm = cv2.getTrackbarPos("View Btm W", win)
+        y_top = cv2.getTrackbarPos("View Top Y", win)
+        y_btm = cv2.getTrackbarPos("View Btm Y", win)
 
         bev_params = (w_top, w_btm, y_top, y_btm)
         src_pts = np.float32([[cx-w_top,y_top],[cx+w_top,y_top],[cx+w_btm,y_btm],[cx-w_btm,y_btm]])
@@ -109,19 +121,20 @@ class DriverDashboardHorizon(Node):
         bev = cv2.warpPerspective(undist,self.M,(self.output_w,self.output_h))
         final_view = bev
 
-        horizon_y = cv2.getTrackbarPos("Horizon Cut", win)
+        horizon_y = cv2.getTrackbarPos("Cut Sky", win)
         if horizon_y > 0:
             cv2.rectangle(final_view,(0,0),(self.output_w,horizon_y),(0,0,0),-1)
 
         blurred = cv2.GaussianBlur(final_view,(5,5),0)
         hsv = cv2.cvtColor(blurred,cv2.COLOR_BGR2HSV)
 
-        lower = np.array([cv2.getTrackbarPos("Lane H Min", win),
-                          cv2.getTrackbarPos("Lane S Min", win),
-                          cv2.getTrackbarPos("Lane V Min", win)])
-        upper = np.array([cv2.getTrackbarPos("Lane H Max", win),
-                          cv2.getTrackbarPos("Lane S Max", win),
-                          cv2.getTrackbarPos("Lane V Max", win)])
+        # 변경된 영어 이름 (Color, Vivid, Light)
+        lower = np.array([cv2.getTrackbarPos("Lane Color Min", win),
+                          cv2.getTrackbarPos("Lane Vivid Min", win),
+                          cv2.getTrackbarPos("Lane Light Min", win)])
+        upper = np.array([cv2.getTrackbarPos("Lane Color Max", win),
+                          cv2.getTrackbarPos("Lane Vivid Max", win),
+                          cv2.getTrackbarPos("Lane Light Max", win)])
 
         mask = cv2.inRange(hsv,lower,upper)
         kernel = np.ones((5,5),np.uint8)
@@ -147,15 +160,17 @@ class DriverDashboardHorizon(Node):
 
         cv2.addWeighted(lane_overlay,0.3,final_view,0.7,0,final_view)
 
-        scale = cv2.getTrackbarPos("Fusion Scale", win)
-        offset_x = cv2.getTrackbarPos("Fusion X", win)-500
-        offset_y = cv2.getTrackbarPos("Fusion Y", win)-500
+        # 융합 관련 이름 변경 (Lidar Zoom, Move)
+        scale = cv2.getTrackbarPos("Lidar Zoom", win)
+        offset_x = cv2.getTrackbarPos("Lidar Move X", win)-500
+        offset_y = cv2.getTrackbarPos("Lidar Move Y", win)-500
         lidar_center_x = self.output_w//2 + offset_x
         lidar_bottom_y = self.output_h + offset_y
 
-        roi_front_m = cv2.getTrackbarPos("ROI Front(cm)", win)/100.0
-        roi_side_m  = cv2.getTrackbarPos("ROI Side(cm)", win)/100.0
-        is_rot_180  = cv2.getTrackbarPos("Lidar Rot 180", win)==1
+        # 경고 거리 이름 변경
+        roi_front_m = cv2.getTrackbarPos("Warn Dist", win)/100.0
+        roi_side_m  = cv2.getTrackbarPos("Warn Width", win)/100.0
+        is_rot_180  = cv2.getTrackbarPos("Lidar Flip", win)==1
 
         roi_w_px = int(roi_side_m*scale)
         roi_h_px = int(roi_front_m*scale)
