@@ -31,7 +31,6 @@ class DriverDashboardHorizon(Node):
         cv2.setUseOptimized(True)
         cv2.ocl.setUseOpenCL(True)
 
-        # 원본 캘리브레이션 데이터 (수정 금지)
         self.base_K = np.array([[396.013, 0.0, 286.071], [0.0, 527.673, 253.892], [0.0, 0.0, 1.0]])
         self.base_D = np.array([-0.344681, 0.141938, 0.003868, -0.001154, 0.0])
         self.base_w, self.base_h = 640, 480
@@ -59,7 +58,6 @@ class DriverDashboardHorizon(Node):
         self.fps = 0
         self.prev_time = time.time()
 
-        # 창(Window) 설정
         self.win_dashboard = "Driver Dashboard (Main)"
         self.win_original  = "Original View (BEV Guide)"
         self.win_settings  = "Settings Panel"
@@ -77,31 +75,27 @@ class DriverDashboardHorizon(Node):
 
     def init_trackbars(self):
         win = self.win_settings
-        # BEV 영역 설정 트랙바
+        cv2.createTrackbar("Center X Offset", win, 500, 1000, lambda x: None)
         cv2.createTrackbar("View Top W", win, 200, 800, lambda x: None)
         cv2.createTrackbar("View Btm W", win, 500, 800, lambda x: None)
         cv2.createTrackbar("View Top Y", win, 300, 540, lambda x: None)
         cv2.createTrackbar("View Btm Y", win, 540, 540, lambda x: None)
         
-        # 왜곡 보정 설정 트랙바
         cv2.createTrackbar("Use Undistort", win, 1, 1, lambda x: None) 
-        cv2.createTrackbar("Distort K1 Offset", win, 500, 1000, lambda x: None) # 500 = 0.0 (기준)
-        cv2.createTrackbar("Distort K2 Offset", win, 500, 1000, lambda x: None) # 500 = 0.0 (기준)
-        # [수정] Alpha 초기값을 0으로 설정하여 시작부터 검은 여백 제거
+        cv2.createTrackbar("Distort K1 Offset", win, 500, 1000, lambda x: None)
+        cv2.createTrackbar("Distort K2 Offset", win, 500, 1000, lambda x: None)
         cv2.createTrackbar("Alpha (FOV)", win, 0, 100, lambda x: None)
         
-        # 라이다 설정 트랙바
         cv2.createTrackbar("Lidar Zoom", win, 500, 1000, lambda x: None)
         cv2.createTrackbar("Lidar Move X", win, 480, 1000, lambda x: None)
         cv2.createTrackbar("Lidar Move Y", win, 500, 1000, lambda x: None)
         
-        # 기타 설정 트랙바
-        cv2.createTrackbar("Cut Sky", win, 0, 400, lambda x: None)
+        # 기본값을 200 정도로 올려서 연산 영역 축소 권장
+        cv2.createTrackbar("Cut Sky", win, 200, 500, lambda x: None) 
         cv2.createTrackbar("Warn Dist", win, 80, 200, lambda x: None)
         cv2.createTrackbar("Warn Width", win, 30, 100, lambda x: None)
         cv2.createTrackbar("Lidar Flip", win, 1, 1, lambda x: None)
         
-        # 차선 색상 설정 트랙바
         cv2.createTrackbar("Lane Color Min", win, 15, 179, lambda x: None)
         cv2.createTrackbar("Lane Color Max", win, 45, 179, lambda x: None)
         cv2.createTrackbar("Lane Vivid Min", win, 36, 255, lambda x: None)
@@ -178,15 +172,12 @@ class DriverDashboardHorizon(Node):
             win = self.win_settings
 
             use_undistort = cv2.getTrackbarPos("Use Undistort", win) == 1
-            
-            # 왜곡 보정 파라미터 읽기
             k1_off = (cv2.getTrackbarPos("Distort K1 Offset", win) - 500) / 1000.0
             k2_off = (cv2.getTrackbarPos("Distort K2 Offset", win) - 500) / 1000.0
-            alpha = cv2.getTrackbarPos("Alpha (FOV)", win) / 100.0 # 0.0 ~ 1.0
+            alpha = cv2.getTrackbarPos("Alpha (FOV)", win) / 100.0
 
             calib_params = (use_undistort, w, k1_off, k2_off, alpha)
 
-            # --- 왜곡 보정 (Undistortion) ---
             if use_undistort:
                 if self.prev_calib_params != calib_params:
                     current_D = self.base_D.copy()
@@ -198,35 +189,35 @@ class DriverDashboardHorizon(Node):
                     self.K[0, 0] *= sw; self.K[0, 2] *= sw
                     self.K[1, 1] *= sh; self.K[1, 2] *= sh
                     
-                    # Alpha 값을 적용하여 새 카메라 매트릭스 계산 (검은 여백 조절)
                     self.new_K, roi = cv2.getOptimalNewCameraMatrix(self.K, current_D, (w, h), alpha)
                     self.map1, self.map2 = cv2.initUndistortRectifyMap(self.K, current_D, None, self.new_K, (w, h), cv2.CV_16SC2)
                     self.prev_calib_params = calib_params
                 
                 processed_raw = cv2.remap(raw, self.map1, self.map2, cv2.INTER_LINEAR)
-                cx_bev = int(self.new_K[0, 2]) # 보정 후 이동된 광학 중심점
+                cx_bev = int(self.new_K[0, 2])
             else:
                 processed_raw = raw.copy()
                 cx_bev = w // 2
             
             proc_h, proc_w = processed_raw.shape[:2]
 
-            # --- 버드뷰 변환 (Perspective Transform) ---
             w_top = cv2.getTrackbarPos("View Top W", win)
             w_btm = cv2.getTrackbarPos("View Btm W", win)
             y_top = cv2.getTrackbarPos("View Top Y", win)
             y_btm = cv2.getTrackbarPos("View Btm Y", win)
+            
+            cx_offset = cv2.getTrackbarPos("Center X Offset", win) - 500
+            shifted_cx = cx_bev + cx_offset
 
-            bev_params = (w_top, w_btm, y_top, y_btm, cx_bev)
+            bev_params = (w_top, w_btm, y_top, y_btm, shifted_cx)
 
             src_pts = np.float32([
-                [cx_bev - w_top, y_top],
-                [cx_bev + w_top, y_top],
-                [cx_bev + w_btm, y_btm],
-                [cx_bev - w_btm, y_btm]
+                [shifted_cx - w_top, y_top],
+                [shifted_cx + w_top, y_top],
+                [shifted_cx + w_btm, y_btm],
+                [shifted_cx - w_btm, y_btm]
             ])
             
-            # [핵심 수정] 버드뷰 영역이 이미지 밖으로 나가지 않도록 안전하게 클리핑
             src_pts[:, 0] = np.clip(src_pts[:, 0], 0, proc_w - 1)
             src_pts[:, 1] = np.clip(src_pts[:, 1], 0, proc_h - 1)
 
@@ -237,18 +228,22 @@ class DriverDashboardHorizon(Node):
             bev = cv2.warpPerspective(processed_raw, self.M, (self.output_w, self.output_h))
             final_view = bev
 
-            # --- 원본 뷰(Original View) 창 출력 ---
             original_display = processed_raw.copy()
             src_pts_int = np.int32(src_pts).reshape((-1, 1, 2))
             cv2.polylines(original_display, [src_pts_int], isClosed=True, color=(0, 255, 0), thickness=2)
             cv2.imshow(self.win_original, original_display)
 
-            # --- 후처리 및 오버레이 ---
+            # --- [최적화 핵심] 연산 영역 자르기 (ROI) ---
             horizon_y = cv2.getTrackbarPos("Cut Sky", win)
+            horizon_y = max(0, min(horizon_y, self.output_h - 10)) # 에러 방지용 제한
+
             if horizon_y > 0:
                 cv2.rectangle(final_view, (0, 0), (self.output_w, horizon_y), (0, 0, 0), -1)
 
-            hsv = cv2.cvtColor(final_view, cv2.COLOR_BGR2HSV)
+            # 화면 전체가 아니라 horizon_y 아래쪽만 처리해서 속도 극대화
+            roi_view = final_view[horizon_y:, :] 
+            
+            hsv = cv2.cvtColor(roi_view, cv2.COLOR_BGR2HSV)
 
             lower = np.array([cv2.getTrackbarPos("Lane Color Min", win),
                               cv2.getTrackbarPos("Lane Vivid Min", win),
@@ -257,8 +252,13 @@ class DriverDashboardHorizon(Node):
                               cv2.getTrackbarPos("Lane Vivid Max", win),
                               cv2.getTrackbarPos("Lane Light Max", win)])
 
-            mask = cv2.inRange(hsv, lower, upper)
-            mask = cv2.dilate(mask, None, iterations=2)
+            mask_roi = cv2.inRange(hsv, lower, upper)
+            # Dilate 횟수를 줄여서 연산 속도 향상
+            mask_roi = cv2.dilate(mask_roi, None, iterations=1) 
+
+            # 전체 크기의 mask로 다시 복구
+            mask = np.zeros((self.output_h, self.output_w), dtype=np.uint8)
+            mask[horizon_y:, :] = mask_roi
 
             contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             lane_overlay = final_view.copy()
@@ -277,7 +277,8 @@ class DriverDashboardHorizon(Node):
                     cv2.rectangle(final_view, (x_box, y_box), (x_box+w_box, y_box+h_box), (255, 255, 0), 2)
                     cv2.drawContours(lane_overlay, [cnt], -1, (0, 255, 127), -1)
 
-                    pts = cnt.reshape(-1, 2)[::5]
+                    # [최적화] 추출하는 점의 개수를 줄임 (간격을 5 -> 10으로 늘림)
+                    pts = cnt.reshape(-1, 2)[::10] 
                     
                     if cx_box < mid_x:
                         left_pts_x.extend(pts[:, 0]); left_pts_y.extend(pts[:, 1])
