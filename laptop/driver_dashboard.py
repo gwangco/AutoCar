@@ -31,15 +31,13 @@ class DriverDashboardHorizon(Node):
         cv2.setUseOptimized(True)
         cv2.ocl.setUseOpenCL(True)
 
-        self.base_K = np.array([[396.013, 0.0, 286.071], [0.0, 527.673, 253.892], [0.0, 0.0, 1.0]])
-        self.base_D = np.array([-0.344681, 0.141938, 0.003868, -0.001154, 0.0])
+        # 기본 해상도 설정
         self.base_w, self.base_h = 640, 480
         
-        self.K = None
-        self.new_K = None
-        self.map1 = None
-        self.map2 = None
-        self.prev_calib_params = None
+        # FOV 매핑 관련 변수
+        self.map_x = None
+        self.map_y = None
+        self.prev_fov_params = None
 
         self.output_w = 1280
         self.output_h = 720
@@ -69,29 +67,30 @@ class DriverDashboardHorizon(Node):
         cv2.resizeWindow(self.win_original, 640, 480)
         
         cv2.namedWindow(self.win_settings, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(self.win_settings, 500, 900)
+        cv2.resizeWindow(self.win_settings, 500, 950)
 
         self.init_trackbars()
 
     def init_trackbars(self):
         win = self.win_settings
+        
+        cv2.createTrackbar("Use Undistort", win, 1, 1, lambda x: None) 
+        cv2.createTrackbar("Cam Center X", win, 479, 640, lambda x: None)
+        cv2.createTrackbar("Cam Center Y", win, 269, 480, lambda x: None)
+        cv2.createTrackbar("FOV Omega", win, 870, 2000, lambda x: None) 
+        cv2.createTrackbar("FOV Zoom", win, 727, 2000, lambda x: None)  
+        
         cv2.createTrackbar("Center X Offset", win, 500, 1000, lambda x: None)
         cv2.createTrackbar("View Top W", win, 200, 800, lambda x: None)
         cv2.createTrackbar("View Btm W", win, 500, 800, lambda x: None)
         cv2.createTrackbar("View Top Y", win, 300, 540, lambda x: None)
         cv2.createTrackbar("View Btm Y", win, 540, 540, lambda x: None)
         
-        cv2.createTrackbar("Use Undistort", win, 1, 1, lambda x: None) 
-        cv2.createTrackbar("Distort K1 Offset", win, 500, 1000, lambda x: None)
-        cv2.createTrackbar("Distort K2 Offset", win, 500, 1000, lambda x: None)
-        cv2.createTrackbar("Alpha (FOV)", win, 0, 100, lambda x: None)
-        
         cv2.createTrackbar("Lidar Zoom", win, 500, 1000, lambda x: None)
         cv2.createTrackbar("Lidar Move X", win, 480, 1000, lambda x: None)
         cv2.createTrackbar("Lidar Move Y", win, 500, 1000, lambda x: None)
         
-        # 기본값을 200 정도로 올려서 연산 영역 축소 권장
-        cv2.createTrackbar("Cut Sky", win, 200, 500, lambda x: None) 
+        cv2.createTrackbar("Cut Sky", win, 0, 500, lambda x: None) 
         cv2.createTrackbar("Warn Dist", win, 80, 200, lambda x: None)
         cv2.createTrackbar("Warn Width", win, 30, 100, lambda x: None)
         cv2.createTrackbar("Lidar Flip", win, 1, 1, lambda x: None)
@@ -126,6 +125,32 @@ class DriverDashboardHorizon(Node):
             return p_final
         except np.linalg.LinAlgError:
             return None
+
+    def generate_fov_map(self, w, h, cx, cy, omega, zoom):
+        """MATLAB ATAN FOV 수학 모델을 Python 행렬 연산으로 구현"""
+        sc = max(w, h) / 2.0
+        
+        # 출력 이미지 좌표계 생성
+        U, V = np.meshgrid(np.arange(w), np.arange(h))
+        
+        # 화면의 정중앙을 기준으로 정규화 및 줌 적용
+        X = (U - (w / 2.0)) / (sc * zoom)
+        Y = (V - (h / 2.0)) / (sc * zoom)
+        
+        R = np.sqrt(X**2 + Y**2)
+        Theta = np.arctan2(Y, X)
+        
+        if omega < 1e-5:
+            return U.astype(np.float32), V.astype(np.float32)
+            
+        # MATLAB의 핵심 수식 적용
+        Rd = (1.0 / omega) * np.arctan(2.0 * R * np.tan(omega / 2.0))
+        
+        # 원본 이미지의 렌즈 중심(cx, cy)에서 픽셀을 끌어옴
+        map_x = (Rd * np.cos(Theta) * sc + cx).astype(np.float32)
+        map_y = (Rd * np.sin(Theta) * sc + cy).astype(np.float32)
+        
+        return map_x, map_y
 
     def cam_callback(self, data):
         if not self.is_running:
@@ -172,33 +197,25 @@ class DriverDashboardHorizon(Node):
             win = self.win_settings
 
             use_undistort = cv2.getTrackbarPos("Use Undistort", win) == 1
-            k1_off = (cv2.getTrackbarPos("Distort K1 Offset", win) - 500) / 1000.0
-            k2_off = (cv2.getTrackbarPos("Distort K2 Offset", win) - 500) / 1000.0
-            alpha = cv2.getTrackbarPos("Alpha (FOV)", win) / 100.0
+            cx_cam = cv2.getTrackbarPos("Cam Center X", win)
+            cy_cam = cv2.getTrackbarPos("Cam Center Y", win)
+            omega = cv2.getTrackbarPos("FOV Omega", win) / 1000.0 + 1e-5
+            zoom = cv2.getTrackbarPos("FOV Zoom", win) / 1000.0 + 0.01
 
-            calib_params = (use_undistort, w, k1_off, k2_off, alpha)
+            fov_params = (w, h, cx_cam, cy_cam, omega, zoom)
 
             if use_undistort:
-                if self.prev_calib_params != calib_params:
-                    current_D = self.base_D.copy()
-                    current_D[0] += k1_off
-                    current_D[1] += k2_off
-                    
-                    sw, sh = w / self.base_w, h / self.base_h
-                    self.K = self.base_K.copy()
-                    self.K[0, 0] *= sw; self.K[0, 2] *= sw
-                    self.K[1, 1] *= sh; self.K[1, 2] *= sh
-                    
-                    self.new_K, roi = cv2.getOptimalNewCameraMatrix(self.K, current_D, (w, h), alpha)
-                    self.map1, self.map2 = cv2.initUndistortRectifyMap(self.K, current_D, None, self.new_K, (w, h), cv2.CV_16SC2)
-                    self.prev_calib_params = calib_params
+                # 파라미터가 변경되었을 때만 매핑 배열 재계산 (최적화)
+                if self.prev_fov_params != fov_params:
+                    self.map_x, self.map_y = self.generate_fov_map(w, h, cx_cam, cy_cam, omega, zoom)
+                    self.prev_fov_params = fov_params
                 
-                processed_raw = cv2.remap(raw, self.map1, self.map2, cv2.INTER_LINEAR)
-                cx_bev = int(self.new_K[0, 2])
+                processed_raw = cv2.remap(raw, self.map_x, self.map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0,0,0))
             else:
                 processed_raw = raw.copy()
-                cx_bev = w // 2
             
+            # FOV 매핑을 거친 결과물은 항상 w//2가 수학적 정중앙이 됨
+            cx_bev = w // 2 
             proc_h, proc_w = processed_raw.shape[:2]
 
             w_top = cv2.getTrackbarPos("View Top W", win)
@@ -233,16 +250,13 @@ class DriverDashboardHorizon(Node):
             cv2.polylines(original_display, [src_pts_int], isClosed=True, color=(0, 255, 0), thickness=2)
             cv2.imshow(self.win_original, original_display)
 
-            # --- [최적화 핵심] 연산 영역 자르기 (ROI) ---
             horizon_y = cv2.getTrackbarPos("Cut Sky", win)
-            horizon_y = max(0, min(horizon_y, self.output_h - 10)) # 에러 방지용 제한
+            horizon_y = max(0, min(horizon_y, self.output_h - 10))
 
             if horizon_y > 0:
                 cv2.rectangle(final_view, (0, 0), (self.output_w, horizon_y), (0, 0, 0), -1)
 
-            # 화면 전체가 아니라 horizon_y 아래쪽만 처리해서 속도 극대화
             roi_view = final_view[horizon_y:, :] 
-            
             hsv = cv2.cvtColor(roi_view, cv2.COLOR_BGR2HSV)
 
             lower = np.array([cv2.getTrackbarPos("Lane Color Min", win),
@@ -253,10 +267,8 @@ class DriverDashboardHorizon(Node):
                               cv2.getTrackbarPos("Lane Light Max", win)])
 
             mask_roi = cv2.inRange(hsv, lower, upper)
-            # Dilate 횟수를 줄여서 연산 속도 향상
             mask_roi = cv2.dilate(mask_roi, None, iterations=1) 
 
-            # 전체 크기의 mask로 다시 복구
             mask = np.zeros((self.output_h, self.output_w), dtype=np.uint8)
             mask[horizon_y:, :] = mask_roi
 
@@ -277,7 +289,6 @@ class DriverDashboardHorizon(Node):
                     cv2.rectangle(final_view, (x_box, y_box), (x_box+w_box, y_box+h_box), (255, 255, 0), 2)
                     cv2.drawContours(lane_overlay, [cnt], -1, (0, 255, 127), -1)
 
-                    # [최적화] 추출하는 점의 개수를 줄임 (간격을 5 -> 10으로 늘림)
                     pts = cnt.reshape(-1, 2)[::10] 
                     
                     if cx_box < mid_x:
