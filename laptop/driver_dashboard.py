@@ -46,9 +46,7 @@ class DriverDashboardHorizon(Node):
         self.scan_angles = np.array([])
         self.prev_bev_params = None
         self.M = None
-
-        self.prev_near_poly = None
-        self.prev_far_poly = None
+        self.Minv = None # Inverse Perspective Transform (원래 시점으로 되돌릴 때 사용)
 
         self.warning_level = 0
         self.min_dist = 99.0
@@ -81,7 +79,6 @@ class DriverDashboardHorizon(Node):
 
     def init_trackbars(self):
         win1 = self.win_set_cam
-        # [수정] 교수님의 V자 버드뷰 세팅값을 기본값으로 적용
         cv2.createTrackbar("Use Undistort", win1, 1, 1, lambda x: None) 
         cv2.createTrackbar("Cam Center X", win1, 479, 640, lambda x: None)
         cv2.createTrackbar("Cam Center Y", win1, 269, 480, lambda x: None)
@@ -89,16 +86,13 @@ class DriverDashboardHorizon(Node):
         cv2.createTrackbar("FOV Zoom", win1, 727, 2000, lambda x: None)  
         cv2.createTrackbar("Center X Offset", win1, 500, 1000, lambda x: None)
         
-        cv2.createTrackbar("View Top W", win1, 100, 2000, lambda x: None) 
-        cv2.createTrackbar("View Btm W", win1, 2000, 4000, lambda x: None) 
-        cv2.createTrackbar("View Top Y", win1, 290, 540, lambda x: None) 
-        cv2.createTrackbar("View Btm Y", win1, 470, 540, lambda x: None) 
+        cv2.createTrackbar("View Top W", win1, 364, 2000, lambda x: None) 
+        cv2.createTrackbar("View Btm W", win1, 1550, 4000, lambda x: None) 
+        cv2.createTrackbar("View Top Y", win1, 300, 540, lambda x: None) 
+        cv2.createTrackbar("View Btm Y", win1, 473, 540, lambda x: None) 
 
         win2 = self.win_set_lane
-        # [수정] 스무딩 및 거리 제한, 색상 기본값 적용
-        cv2.createTrackbar("Smooth Alpha", win2, 40, 100, lambda x: None) 
         cv2.createTrackbar("Max Fit Dist Y", win2, 345, 720, lambda x: None) 
-
         cv2.createTrackbar("Use Lidar", win2, 0, 1, lambda x: None) 
         cv2.createTrackbar("Lidar Zoom", win2, 500, 1000, lambda x: None)
         cv2.createTrackbar("Lidar Move X", win2, 480, 1000, lambda x: None)
@@ -107,13 +101,16 @@ class DriverDashboardHorizon(Node):
         cv2.createTrackbar("Warn Width", win2, 30, 100, lambda x: None)
         cv2.createTrackbar("Lidar Flip", win2, 1, 1, lambda x: None)
         
-        cv2.createTrackbar("Lane Color Min", win2, 20, 179, lambda x: None)
-        cv2.createTrackbar("Lane Color Max", win2, 50, 179, lambda x: None)
-        cv2.createTrackbar("Lane Vivid Min", win2, 50, 255, lambda x: None)
-        cv2.createTrackbar("Lane Vivid Max", win2, 150, 255, lambda x: None)
-        cv2.createTrackbar("Lane Light Min", win2, 119, 255, lambda x: None)
-        cv2.createTrackbar("Lane Light Max", win2, 219, 255, lambda x: None)
-        cv2.createTrackbar("Lane Width PX", win2, 650, 1200, lambda x: None)
+        cv2.createTrackbar("Lane Color Min", win2, 5, 179, lambda x: None)
+        cv2.createTrackbar("Lane Color Max", win2, 35, 179, lambda x: None)
+        cv2.createTrackbar("Lane Vivid Min", win2, 52, 255, lambda x: None)
+        cv2.createTrackbar("Lane Vivid Max", win2, 152, 255, lambda x: None)
+        cv2.createTrackbar("Lane Light Min", win2, 127, 255, lambda x: None)
+        cv2.createTrackbar("Lane Light Max", win2, 227, 255, lambda x: None)
+        
+        # 슬라이딩 윈도우 관련 파라미터 추가 (기존 Lane Width 대체)
+        cv2.createTrackbar("Sliding Windows", win2, 9, 20, lambda x: None)
+        cv2.createTrackbar("Window Margin", win2, 100, 300, lambda x: None)
 
     def fetch_all_trackbars(self):
         w1, w2 = self.win_set_cam, self.win_set_lane
@@ -131,7 +128,6 @@ class DriverDashboardHorizon(Node):
                 "y_top": cv2.getTrackbarPos("View Top Y", w1),
                 "y_btm": cv2.getTrackbarPos("View Btm Y", w1),
                 
-                "smooth_alpha": cv2.getTrackbarPos("Smooth Alpha", w2) / 100.0,
                 "fit_limit_y": cv2.getTrackbarPos("Max Fit Dist Y", w2),
                 
                 "lidar_zoom": cv2.getTrackbarPos("Lidar Zoom", w2),
@@ -146,43 +142,11 @@ class DriverDashboardHorizon(Node):
                 "hsv_upper": np.array([cv2.getTrackbarPos("Lane Color Max", w2),
                                        cv2.getTrackbarPos("Lane Vivid Max", w2),
                                        cv2.getTrackbarPos("Lane Light Max", w2)]),
-                "lane_width": cv2.getTrackbarPos("Lane Width PX", w2)
+                "nwindows": max(2, cv2.getTrackbarPos("Sliding Windows", w2)),
+                "margin": max(20, cv2.getTrackbarPos("Window Margin", w2))
             }
         except cv2.error:
             pass
-
-    def smooth_poly(self, current_poly, prev_poly, alpha):
-        if current_poly is None: return prev_poly
-        if prev_poly is None: return current_poly
-        return alpha * current_poly + (1.0 - alpha) * prev_poly
-
-    def robust_polyfit(self, y_data, x_data):
-        if len(y_data) < 5: return None
-        y_arr, x_arr = np.array(y_data), np.array(x_data)
-        try:
-            p_init = np.polyfit(y_arr, x_arr, 2)
-            x_pred = np.polyval(p_init, y_arr)
-            err = np.abs(x_arr - x_pred)
-            # RANSAC 필터링: 오차가 큰 아웃라이어 버리기
-            threshold = np.percentile(err, 80)
-            inliers = err <= threshold
-            if np.sum(inliers) >= 5:
-                return np.polyfit(y_arr[inliers], x_arr[inliers], 2)
-            return p_init
-        except (np.linalg.LinAlgError, TypeError):
-            return None
-
-    def compute_center_poly(self, left_poly, right_poly, y_start, y_end, half_width):
-        if left_poly is None and right_poly is None: return None
-        y_eval = np.linspace(y_start, y_end, 20)
-        if left_poly is not None and right_poly is not None:
-            x_center = (np.polyval(left_poly, y_eval) + np.polyval(right_poly, y_eval)) / 2.0
-        elif left_poly is not None:
-            x_center = np.polyval(left_poly, y_eval) + half_width
-        else:
-            x_center = np.polyval(right_poly, y_eval) - half_width
-        try: return np.polyfit(y_eval, x_center, 2)
-        except np.linalg.LinAlgError: return None
 
     def generate_fov_map(self, w, h, cx, cy, omega, zoom):
         sc = max(w, h) / 2.0
@@ -239,7 +203,6 @@ class DriverDashboardHorizon(Node):
                 processed_raw = raw
 
             cx_bev = w // 2 
-            proc_h, proc_w = processed_raw.shape[:2]
             shifted_cx = cx_bev + up["cx_offset"]
 
             bev_params = (up["w_top"], up["w_btm"], up["y_top"], up["y_btm"], shifted_cx)
@@ -252,9 +215,11 @@ class DriverDashboardHorizon(Node):
             
             if bev_params != self.prev_bev_params:
                 self.M = cv2.getPerspectiveTransform(src_pts, self.dst_pts)
+                self.Minv = cv2.getPerspectiveTransform(self.dst_pts, src_pts)
                 self.prev_bev_params = bev_params
 
             final_view = cv2.warpPerspective(processed_raw, self.M, (self.output_w, self.output_h))
+            out_img = final_view.copy() # 슬라이딩 윈도우 시각화용 캔버스
 
             if self.clicked_point is not None:
                 cx, cy = self.clicked_point
@@ -273,114 +238,151 @@ class DriverDashboardHorizon(Node):
                     cv2.setTrackbarPos("Lane Light Max", w2, min(255, p_v + margin_v))
 
             fit_limit_y = up["fit_limit_y"]
-            horizon_y = 0 
 
-            roi_view = final_view[horizon_y:, :] 
-            hsv = cv2.cvtColor(roi_view, cv2.COLOR_BGR2HSV)
-            mask_roi = cv2.inRange(hsv, up["hsv_lower"], up["hsv_upper"])
-            contours, _ = cv2.findContours(mask_roi, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            # ---------------------------------------------------------
+            # [수정] 컬러 필터링 및 이진화 (Binary Image)
+            # ---------------------------------------------------------
+            hsv = cv2.cvtColor(final_view, cv2.COLOR_BGR2HSV)
+            binary_mask = cv2.inRange(hsv, up["hsv_lower"], up["hsv_upper"])
             
-            left_pts_x, left_pts_y, right_pts_x, right_pts_y = [], [], [], []
-            mid_x = self.output_w // 2
+            # 노이즈 제거 (Morphology)
+            kernel = np.ones((5,5), np.uint8)
+            binary_mask = cv2.morphologyEx(binary_mask, cv2.MORPH_OPEN, kernel)
+            binary_mask = cv2.morphologyEx(binary_mask, cv2.MORPH_CLOSE, kernel)
+
+            # Fit Limit Y 위쪽은 무시 (0으로 채움)
+            binary_mask[:fit_limit_y, :] = 0
+            binary_warped = binary_mask // 255 # 0 또는 1의 값으로 변경
+
+            # ---------------------------------------------------------
+            # [혁신] 히스토그램 기반 시작점 탐색 및 슬라이딩 윈도우
+            # ---------------------------------------------------------
+            # 화면 하단 절반의 픽셀 분포(히스토그램)를 구합니다.
+            histogram = np.sum(binary_warped[self.output_h//2:, :], axis=0)
+            midpoint = int(histogram.shape[0] // 2)
             
-            split_y = fit_limit_y + int((self.output_h - fit_limit_y) * 0.5)
+            # 좌/우측에서 가장 픽셀이 많이 모인 곳의 X 좌표를 시작점으로 잡습니다.
+            leftx_base = np.argmax(histogram[:midpoint])
+            rightx_base = np.argmax(histogram[midpoint:]) + midpoint
+
+            nwindows = up["nwindows"]
+            window_height = int((self.output_h - fit_limit_y) // nwindows)
             
-            cv2.line(final_view, (0, fit_limit_y), (self.output_w, fit_limit_y), (0, 0, 255), 2) 
-            cv2.putText(final_view, "MAX FIT LIMIT", (20, fit_limit_y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
-            cv2.line(final_view, (0, split_y), (self.output_w, split_y), (50, 50, 150), 1) 
-            cv2.line(final_view, (mid_x, 0), (mid_x, self.output_h), (100, 100, 100), 1) 
+            nonzero = binary_warped.nonzero()
+            nonzeroy = np.array(nonzero[0])
+            nonzerox = np.array(nonzero[1])
 
-            for cnt in contours:
-                if cv2.contourArea(cnt) > 150:
-                    cv2.drawContours(final_view, [cnt], -1, (0, 200, 100), 2)
-                    
-                    # [핵심 로직 변경] 바운딩 박스의 중심이 아니라, 
-                    # 차선 덩어리가 시작되는 '맨 아랫부분(Bottom Y)'의 X 좌표를 기준으로 삼습니다.
-                    bottom_idx = np.argmax(cnt[:, 0, 1]) # Y값이 가장 큰(맨 아래인) 픽셀의 인덱스
-                    bottom_x = cnt[bottom_idx, 0, 0]     # 그 픽셀의 X 좌표
+            leftx_current = leftx_base
+            rightx_current = rightx_base
+            margin = up["margin"]
+            minpix = 50 # 윈도우 내 최소 픽셀 수 제한
 
-                    pts = cnt.reshape(-1, 2)[::10] 
-                    
-                    # 커브가 아무리 심해도, 시작점이 왼쪽이었으면 무조건 왼쪽 데이터로 분류!
-                    if bottom_x < mid_x:
-                        left_pts_x.extend(pts[:, 0]); left_pts_y.extend(pts[:, 1])
-                    else:
-                        right_pts_x.extend(pts[:, 0]); right_pts_y.extend(pts[:, 1])
+            left_lane_inds = []
+            right_lane_inds = []
 
-            half_width = (up["lane_width"] if up["lane_width"] > 0 else 600) // 2
+            # 윈도우 슬라이딩 루프
+            for window in range(nwindows):
+                win_y_low = self.output_h - (window + 1) * window_height
+                win_y_high = self.output_h - window * window_height
+                
+                win_xleft_low = leftx_current - margin
+                win_xleft_high = leftx_current + margin
+                win_xright_low = rightx_current - margin
+                win_xright_high = rightx_current + margin
+
+                # 시각화: 윈도우 박스 그리기
+                cv2.rectangle(out_img, (win_xleft_low, win_y_low), (win_xleft_high, win_y_high), (0, 255, 0), 2)
+                cv2.rectangle(out_img, (win_xright_low, win_y_low), (win_xright_high, win_y_high), (0, 255, 0), 2)
+
+                # 윈도우 안의 유효한 픽셀 인덱스 추출
+                good_left_inds = ((nonzeroy >= win_y_low) & (nonzeroy < win_y_high) & 
+                                  (nonzerox >= win_xleft_low) & (nonzerox < win_xleft_high)).nonzero()[0]
+                good_right_inds = ((nonzeroy >= win_y_low) & (nonzeroy < win_y_high) & 
+                                   (nonzerox >= win_xright_low) & (nonzerox < win_xright_high)).nonzero()[0]
+
+                left_lane_inds.append(good_left_inds)
+                right_lane_inds.append(good_right_inds)
+
+                # 픽셀이 minpix보다 많으면 다음 윈도우의 중심 X좌표를 이동(업데이트)
+                if len(good_left_inds) > minpix:
+                    leftx_current = int(np.mean(nonzerox[good_left_inds]))
+                if len(good_right_inds) > minpix:
+                    rightx_current = int(np.mean(nonzerox[good_right_inds]))
+
+            # 배열 병합
+            left_lane_inds = np.concatenate(left_lane_inds)
+            right_lane_inds = np.concatenate(right_lane_inds)
+
+            leftx = nonzerox[left_lane_inds]
+            lefty = nonzeroy[left_lane_inds]
+            rightx = nonzerox[right_lane_inds]
+            righty = nonzeroy[right_lane_inds]
+
+            # ---------------------------------------------------------
+            # 독립적 2차 다항식 피팅 및 시각화
+            # ---------------------------------------------------------
+            left_fit = np.polyfit(lefty, leftx, 2) if len(lefty) > 0 else None
+            right_fit = np.polyfit(righty, rightx, 2) if len(righty) > 0 else None
+
+            ploty = np.linspace(fit_limit_y, self.output_h - 1, self.output_h - fit_limit_y)
             
-            l_arr_x, l_arr_y = np.array(left_pts_x), np.array(left_pts_y)
-            r_arr_x, r_arr_y = np.array(right_pts_x), np.array(right_pts_y)
-
-            if len(l_arr_y) > 0:
-                valid_l = l_arr_y >= fit_limit_y
-                l_arr_x, l_arr_y = l_arr_x[valid_l], l_arr_y[valid_l]
-            if len(r_arr_y) > 0:
-                valid_r = r_arr_y >= fit_limit_y
-                r_arr_x, r_arr_y = r_arr_x[valid_r], r_arr_y[valid_r]
-
-            l_near_mask = l_arr_y >= split_y
-            l_near_x, l_near_y = l_arr_x[l_near_mask], l_arr_y[l_near_mask]
-            l_far_x, l_far_y = l_arr_x[~l_near_mask], l_arr_y[~l_near_mask]
-
-            r_near_mask = r_arr_y >= split_y
-            r_near_x, r_near_y = r_arr_x[r_near_mask], r_arr_y[r_near_mask]
-            r_far_x, r_far_y = r_arr_x[~r_near_mask], r_arr_y[~r_near_mask]
-
-            l_near_poly = self.robust_polyfit(l_near_y, l_near_x) if len(l_near_x) > 0 else None
-            r_near_poly = self.robust_polyfit(r_near_y, r_near_x) if len(r_near_x) > 0 else None
-            raw_near_poly = self.compute_center_poly(l_near_poly, r_near_poly, split_y, self.output_h, half_width)
-
-            l_far_poly = self.robust_polyfit(l_far_y, l_far_x) if len(l_far_x) > 0 else None
-            r_far_poly = self.robust_polyfit(r_far_y, r_far_x) if len(r_far_x) > 0 else None
-            raw_far_poly = self.compute_center_poly(l_far_poly, r_far_poly, fit_limit_y, split_y, half_width)
-
-            alpha = max(0.01, up["smooth_alpha"]) 
-            center_near_poly = self.smooth_poly(raw_near_poly, self.prev_near_poly, alpha)
-            center_far_poly = self.smooth_poly(raw_far_poly, self.prev_far_poly, alpha)
-            self.prev_near_poly = center_near_poly
-            self.prev_far_poly = center_far_poly
-
             ui_x, ui_y, ui_box_w, ui_box_h = self.output_w - 380, 80, 360, 130
-            cv2.rectangle(final_view, (ui_x, ui_y), (ui_x + ui_box_w, ui_y + ui_box_h), (30, 30, 30), -1)
-            cv2.rectangle(final_view, (ui_x, ui_y), (ui_x + ui_box_w, ui_y + ui_box_h), (150, 150, 150), 2)
+            cv2.rectangle(out_img, (ui_x, ui_y), (ui_x + ui_box_w, ui_y + ui_box_h), (30, 30, 30), -1)
+            cv2.rectangle(out_img, (ui_x, ui_y), (ui_x + ui_box_w, ui_y + ui_box_h), (150, 150, 150), 2)
 
-            if center_near_poly is not None:
-                plot_y_near = np.linspace(split_y, self.output_h, 25)
-                plot_x_near = np.polyval(center_near_poly, plot_y_near)
-                pts_near = np.vstack((plot_x_near, plot_y_near)).astype(np.int32).T
-                cv2.polylines(final_view, [pts_near], False, (0, 165, 255), 6)
+            if left_fit is not None and right_fit is not None:
+                # 피팅된 곡선 X 좌표 계산
+                left_fitx = left_fit[0]*ploty**2 + left_fit[1]*ploty + left_fit[2]
+                right_fitx = right_fit[0]*ploty**2 + right_fit[1]*ploty + right_fit[2]
 
-            if center_far_poly is not None:
-                plot_y_far = np.linspace(fit_limit_y, split_y, 25)
-                plot_x_far = np.polyval(center_far_poly, plot_y_far)
-                pts_far = np.vstack((plot_x_far, plot_y_far)).astype(np.int32).T
-                cv2.polylines(final_view, [pts_far], False, (255, 100, 0), 6)
-            
-            if center_near_poly is not None:
-                a, b, c_val = center_near_poly
-                cv2.putText(final_view, f"Near Crv(a): {a:.5f}", (ui_x + 15, ui_y + 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
-                cv2.putText(final_view, f"Near Ang(b): {b:.3f}", (ui_x + 15, ui_y + 80), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
-                cv2.putText(final_view, f"Offset(c): {c_val - mid_x:.1f} px", (ui_x + 15, ui_y + 115), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+                # 주행 가능 영역(Drivable Area) 채우기
+                pts_left = np.array([np.transpose(np.vstack([left_fitx, ploty]))])
+                pts_right = np.array([np.flipud(np.transpose(np.vstack([right_fitx, ploty])))])
+                pts = np.hstack((pts_left, pts_right))
+                
+                # 폴리곤을 그리기 위한 빈 캔버스 생성 및 합성 (투명도 효과)
+                color_warp = np.zeros_like(out_img).astype(np.uint8)
+                cv2.fillPoly(color_warp, np.int_([pts]), (0, 255, 0))
+                out_img = cv2.addWeighted(out_img, 1, color_warp, 0.3, 0)
+
+                # 피팅된 차선 궤적 그리기
+                cv2.polylines(out_img, np.int_([pts_left]), False, (0, 0, 255), 5)
+                cv2.polylines(out_img, np.int_([pts_right]), False, (255, 0, 0), 5)
+
+                # 중앙 곡률 및 치우침 정도 (Offset) 계산
+                mid_point_x = (left_fitx[-1] + right_fitx[-1]) / 2
+                real_offset = mid_point_x - (self.output_w / 2)
+                
+                # UI 출력 (좌측 차선 기준)
+                cv2.putText(out_img, f"Curve(a): {left_fit[0]:.5f}", (ui_x + 15, ui_y + 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+                cv2.putText(out_img, f"Angle(b): {left_fit[1]:.3f}", (ui_x + 15, ui_y + 80), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+                cv2.putText(out_img, f"Offset : {real_offset:.1f} px", (ui_x + 15, ui_y + 115), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
             else:
-                cv2.putText(final_view, "Near Fit Failed", (ui_x + 70, ui_y + 75), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
+                cv2.putText(out_img, "Lane Tracking Failed", (ui_x + 30, ui_y + 75), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
 
-            cv2.rectangle(final_view, (0, 0), (self.output_w, 60), (20, 20, 20), -1)
+            # 픽셀 시각화
+            out_img[nonzeroy[left_lane_inds], nonzerox[left_lane_inds]] = [0, 0, 255] # 좌측 빨강
+            out_img[nonzeroy[right_lane_inds], nonzerox[right_lane_inds]] = [255, 0, 0] # 우측 파랑
+
+            # 상단 UI 및 MAX FIT LIMIT
+            cv2.line(out_img, (0, fit_limit_y), (self.output_w, fit_limit_y), (0, 0, 255), 2) 
+            cv2.putText(out_img, "MAX FIT LIMIT", (20, fit_limit_y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+            cv2.rectangle(out_img, (0, 0), (self.output_w, 60), (20, 20, 20), -1)
 
             dt = time.time() - self.prev_time
             self.prev_time = time.time()
             self.fps = 0.9 * self.fps + 0.1 * (1/dt if dt>0 else 0)
 
-            cv2.putText(final_view, f"FPS: {self.fps:.1f}", (20, 40), cv2.FONT_HERSHEY_DUPLEX, 0.8, (200, 200, 200), 1)
-            cv2.putText(final_view, f"L_Pts:{len(l_arr_x)} R_Pts:{len(r_arr_x)}", (200, 40), cv2.FONT_HERSHEY_DUPLEX, 0.8, (0, 255, 0), 1)
-            cv2.putText(final_view, "LIDAR OFF (CAM MODE)", (self.output_w//2-150, 40), cv2.FONT_HERSHEY_DUPLEX, 0.9, (150, 150, 150), 1)
-            cv2.putText(final_view, "Click lane to auto-pick color", (self.output_w - 380, 40), cv2.FONT_HERSHEY_DUPLEX, 0.7, (0, 255, 255), 1)
+            cv2.putText(out_img, f"FPS: {self.fps:.1f}", (20, 40), cv2.FONT_HERSHEY_DUPLEX, 0.8, (200, 200, 200), 1)
+            cv2.putText(out_img, f"L_Pts:{len(left_lane_inds)} R_Pts:{len(right_lane_inds)}", (200, 40), cv2.FONT_HERSHEY_DUPLEX, 0.8, (0, 255, 0), 1)
+            cv2.putText(out_img, "LIDAR OFF (CAM MODE)", (self.output_w//2-150, 40), cv2.FONT_HERSHEY_DUPLEX, 0.9, (150, 150, 150), 1)
+            cv2.putText(out_img, "Click lane to auto-pick color", (self.output_w - 380, 40), cv2.FONT_HERSHEY_DUPLEX, 0.7, (0, 255, 255), 1)
 
             original_display = processed_raw.copy()
             src_pts_int = np.int32(src_pts).reshape((-1, 1, 2))
             cv2.polylines(original_display, [src_pts_int], True, (0, 255, 0), 2)
             cv2.imshow(self.win_original, original_display)
-            cv2.imshow(self.win_dashboard, final_view)
+            cv2.imshow(self.win_dashboard, out_img)
             
             key = cv2.waitKey(1) & 0xFF
             if key == ord('q'):
