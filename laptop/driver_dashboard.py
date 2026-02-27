@@ -47,6 +47,9 @@ class DriverDashboardHorizon(Node):
         self.prev_bev_params = None
         self.M = None
 
+        self.prev_near_poly = None
+        self.prev_far_poly = None
+
         self.warning_level = 0
         self.min_dist = 99.0
         self.fps = 0
@@ -78,20 +81,23 @@ class DriverDashboardHorizon(Node):
 
     def init_trackbars(self):
         win1 = self.win_set_cam
+        # [수정] 교수님의 V자 버드뷰 세팅값을 기본값으로 적용
         cv2.createTrackbar("Use Undistort", win1, 1, 1, lambda x: None) 
         cv2.createTrackbar("Cam Center X", win1, 479, 640, lambda x: None)
         cv2.createTrackbar("Cam Center Y", win1, 269, 480, lambda x: None)
         cv2.createTrackbar("FOV Omega", win1, 870, 2000, lambda x: None) 
         cv2.createTrackbar("FOV Zoom", win1, 727, 2000, lambda x: None)  
         cv2.createTrackbar("Center X Offset", win1, 500, 1000, lambda x: None)
-        cv2.createTrackbar("View Top W", win1, 150, 800, lambda x: None) # 좁게 시작
-        cv2.createTrackbar("View Btm W", win1, 500, 800, lambda x: None)
-        cv2.createTrackbar("View Top Y", win1, 290, 540, lambda x: None) # 290으로 세팅
-        cv2.createTrackbar("View Btm Y", win1, 480, 540, lambda x: None) # 차체 안보이게 조절
+        
+        cv2.createTrackbar("View Top W", win1, 100, 2000, lambda x: None) 
+        cv2.createTrackbar("View Btm W", win1, 2000, 4000, lambda x: None) 
+        cv2.createTrackbar("View Top Y", win1, 290, 540, lambda x: None) 
+        cv2.createTrackbar("View Btm Y", win1, 470, 540, lambda x: None) 
 
         win2 = self.win_set_lane
-        # [추가됨] 곡률 피팅을 제한할 최대 Y 좌표 (0이 맨 위, 720이 맨 아래)
-        cv2.createTrackbar("Max Fit Dist Y", win2, 150, 720, lambda x: None) 
+        # [수정] 스무딩 및 거리 제한, 색상 기본값 적용
+        cv2.createTrackbar("Smooth Alpha", win2, 40, 100, lambda x: None) 
+        cv2.createTrackbar("Max Fit Dist Y", win2, 345, 720, lambda x: None) 
 
         cv2.createTrackbar("Use Lidar", win2, 0, 1, lambda x: None) 
         cv2.createTrackbar("Lidar Zoom", win2, 500, 1000, lambda x: None)
@@ -101,12 +107,12 @@ class DriverDashboardHorizon(Node):
         cv2.createTrackbar("Warn Width", win2, 30, 100, lambda x: None)
         cv2.createTrackbar("Lidar Flip", win2, 1, 1, lambda x: None)
         
-        cv2.createTrackbar("Lane Color Min", win2, 15, 179, lambda x: None)
-        cv2.createTrackbar("Lane Color Max", win2, 45, 179, lambda x: None)
-        cv2.createTrackbar("Lane Vivid Min", win2, 36, 255, lambda x: None)
-        cv2.createTrackbar("Lane Vivid Max", win2, 255, 255, lambda x: None)
-        cv2.createTrackbar("Lane Light Min", win2, 145, 255, lambda x: None)
-        cv2.createTrackbar("Lane Light Max", win2, 255, 255, lambda x: None)
+        cv2.createTrackbar("Lane Color Min", win2, 20, 179, lambda x: None)
+        cv2.createTrackbar("Lane Color Max", win2, 50, 179, lambda x: None)
+        cv2.createTrackbar("Lane Vivid Min", win2, 50, 255, lambda x: None)
+        cv2.createTrackbar("Lane Vivid Max", win2, 150, 255, lambda x: None)
+        cv2.createTrackbar("Lane Light Min", win2, 119, 255, lambda x: None)
+        cv2.createTrackbar("Lane Light Max", win2, 219, 255, lambda x: None)
         cv2.createTrackbar("Lane Width PX", win2, 650, 1200, lambda x: None)
 
     def fetch_all_trackbars(self):
@@ -125,7 +131,8 @@ class DriverDashboardHorizon(Node):
                 "y_top": cv2.getTrackbarPos("View Top Y", w1),
                 "y_btm": cv2.getTrackbarPos("View Btm Y", w1),
                 
-                "fit_limit_y": cv2.getTrackbarPos("Max Fit Dist Y", w2), # [추가됨]
+                "smooth_alpha": cv2.getTrackbarPos("Smooth Alpha", w2) / 100.0,
+                "fit_limit_y": cv2.getTrackbarPos("Max Fit Dist Y", w2),
                 
                 "lidar_zoom": cv2.getTrackbarPos("Lidar Zoom", w2),
                 "lidar_x": cv2.getTrackbarPos("Lidar Move X", w2) - 500,
@@ -144,6 +151,11 @@ class DriverDashboardHorizon(Node):
         except cv2.error:
             pass
 
+    def smooth_poly(self, current_poly, prev_poly, alpha):
+        if current_poly is None: return prev_poly
+        if prev_poly is None: return current_poly
+        return alpha * current_poly + (1.0 - alpha) * prev_poly
+
     def robust_polyfit(self, y_data, x_data):
         if len(y_data) < 5: return None
         y_arr, x_arr = np.array(y_data), np.array(x_data)
@@ -151,6 +163,7 @@ class DriverDashboardHorizon(Node):
             p_init = np.polyfit(y_arr, x_arr, 2)
             x_pred = np.polyval(p_init, y_arr)
             err = np.abs(x_arr - x_pred)
+            # RANSAC 필터링: 오차가 큰 아웃라이어 버리기
             threshold = np.percentile(err, 80)
             inliers = err <= threshold
             if np.sum(inliers) >= 5:
@@ -191,7 +204,7 @@ class DriverDashboardHorizon(Node):
             self.new_frame_available = True
 
     def lidar_callback(self, msg):
-        pass # 라이다는 나중에 해결하기로 했으므로 일단 가볍게 패스
+        pass 
 
     def run_gui_loop(self):
         while self.is_running and rclpy.ok():
@@ -236,16 +249,13 @@ class DriverDashboardHorizon(Node):
                 [shifted_cx + up["w_btm"], up["y_btm"]],
                 [shifted_cx - up["w_btm"], up["y_btm"]]
             ])
-            src_pts[:, 0] = np.clip(src_pts[:, 0], 0, proc_w - 1)
-            src_pts[:, 1] = np.clip(src_pts[:, 1], 0, proc_h - 1)
-
+            
             if bev_params != self.prev_bev_params:
                 self.M = cv2.getPerspectiveTransform(src_pts, self.dst_pts)
                 self.prev_bev_params = bev_params
 
             final_view = cv2.warpPerspective(processed_raw, self.M, (self.output_w, self.output_h))
 
-            # 오토 컬러 피커
             if self.clicked_point is not None:
                 cx, cy = self.clicked_point
                 self.clicked_point = None
@@ -262,9 +272,8 @@ class DriverDashboardHorizon(Node):
                     cv2.setTrackbarPos("Lane Light Min", w2, max(0, p_v - margin_v))
                     cv2.setTrackbarPos("Lane Light Max", w2, min(255, p_v + margin_v))
 
-            # [핵심] 한계선(Limit Line) 변수
             fit_limit_y = up["fit_limit_y"]
-            horizon_y = 0 # 이제 Cut Sky 대신 Fit Limit를 쓰므로 강제 하늘 마스킹은 해제
+            horizon_y = 0 
 
             roi_view = final_view[horizon_y:, :] 
             hsv = cv2.cvtColor(roi_view, cv2.COLOR_BGR2HSV)
@@ -274,23 +283,26 @@ class DriverDashboardHorizon(Node):
             left_pts_x, left_pts_y, right_pts_x, right_pts_y = [], [], [], []
             mid_x = self.output_w // 2
             
-            # Far(원거리)와 Near(근거리)를 나누는 중간선
             split_y = fit_limit_y + int((self.output_h - fit_limit_y) * 0.5)
             
-            # 화면에 가이드라인 그리기
-            cv2.line(final_view, (0, fit_limit_y), (self.output_w, fit_limit_y), (0, 0, 255), 2) # 빨간 한계선
+            cv2.line(final_view, (0, fit_limit_y), (self.output_w, fit_limit_y), (0, 0, 255), 2) 
             cv2.putText(final_view, "MAX FIT LIMIT", (20, fit_limit_y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
-            cv2.line(final_view, (0, split_y), (self.output_w, split_y), (50, 50, 150), 1) # 중간선
-            cv2.line(final_view, (mid_x, 0), (mid_x, self.output_h), (100, 100, 100), 1) # 세로 중앙선
+            cv2.line(final_view, (0, split_y), (self.output_w, split_y), (50, 50, 150), 1) 
+            cv2.line(final_view, (mid_x, 0), (mid_x, self.output_h), (100, 100, 100), 1) 
 
             for cnt in contours:
                 if cv2.contourArea(cnt) > 150:
-                    x_box, y_box, w_box, h_box = cv2.boundingRect(cnt)
-                    cx_box = x_box + w_box // 2
                     cv2.drawContours(final_view, [cnt], -1, (0, 200, 100), 2)
+                    
+                    # [핵심 로직 변경] 바운딩 박스의 중심이 아니라, 
+                    # 차선 덩어리가 시작되는 '맨 아랫부분(Bottom Y)'의 X 좌표를 기준으로 삼습니다.
+                    bottom_idx = np.argmax(cnt[:, 0, 1]) # Y값이 가장 큰(맨 아래인) 픽셀의 인덱스
+                    bottom_x = cnt[bottom_idx, 0, 0]     # 그 픽셀의 X 좌표
 
                     pts = cnt.reshape(-1, 2)[::10] 
-                    if cx_box < mid_x:
+                    
+                    # 커브가 아무리 심해도, 시작점이 왼쪽이었으면 무조건 왼쪽 데이터로 분류!
+                    if bottom_x < mid_x:
                         left_pts_x.extend(pts[:, 0]); left_pts_y.extend(pts[:, 1])
                     else:
                         right_pts_x.extend(pts[:, 0]); right_pts_y.extend(pts[:, 1])
@@ -300,7 +312,6 @@ class DriverDashboardHorizon(Node):
             l_arr_x, l_arr_y = np.array(left_pts_x), np.array(left_pts_y)
             r_arr_x, r_arr_y = np.array(right_pts_x), np.array(right_pts_y)
 
-            # [중요] 한계선(fit_limit_y)보다 아래(가까운 쪽)에 있는 데이터만 남기기! (거리를 똑같이 제한)
             if len(l_arr_y) > 0:
                 valid_l = l_arr_y >= fit_limit_y
                 l_arr_x, l_arr_y = l_arr_x[valid_l], l_arr_y[valid_l]
@@ -308,7 +319,6 @@ class DriverDashboardHorizon(Node):
                 valid_r = r_arr_y >= fit_limit_y
                 r_arr_x, r_arr_y = r_arr_x[valid_r], r_arr_y[valid_r]
 
-            # 남은 데이터로 분할 피팅 (근거리/원거리)
             l_near_mask = l_arr_y >= split_y
             l_near_x, l_near_y = l_arr_x[l_near_mask], l_arr_y[l_near_mask]
             l_far_x, l_far_y = l_arr_x[~l_near_mask], l_arr_y[~l_near_mask]
@@ -319,13 +329,17 @@ class DriverDashboardHorizon(Node):
 
             l_near_poly = self.robust_polyfit(l_near_y, l_near_x) if len(l_near_x) > 0 else None
             r_near_poly = self.robust_polyfit(r_near_y, r_near_x) if len(r_near_x) > 0 else None
-            center_near_poly = self.compute_center_poly(l_near_poly, r_near_poly, split_y, self.output_h, half_width)
+            raw_near_poly = self.compute_center_poly(l_near_poly, r_near_poly, split_y, self.output_h, half_width)
 
             l_far_poly = self.robust_polyfit(l_far_y, l_far_x) if len(l_far_x) > 0 else None
             r_far_poly = self.robust_polyfit(r_far_y, r_far_x) if len(r_far_x) > 0 else None
-            
-            # Far 곡선은 fit_limit_y 까지만 계산
-            center_far_poly = self.compute_center_poly(l_far_poly, r_far_poly, fit_limit_y, split_y, half_width)
+            raw_far_poly = self.compute_center_poly(l_far_poly, r_far_poly, fit_limit_y, split_y, half_width)
+
+            alpha = max(0.01, up["smooth_alpha"]) 
+            center_near_poly = self.smooth_poly(raw_near_poly, self.prev_near_poly, alpha)
+            center_far_poly = self.smooth_poly(raw_far_poly, self.prev_far_poly, alpha)
+            self.prev_near_poly = center_near_poly
+            self.prev_far_poly = center_far_poly
 
             ui_x, ui_y, ui_box_w, ui_box_h = self.output_w - 380, 80, 360, 130
             cv2.rectangle(final_view, (ui_x, ui_y), (ui_x + ui_box_w, ui_y + ui_box_h), (30, 30, 30), -1)
