@@ -31,8 +31,6 @@ class DriverDashboardHorizon(Node):
         cv2.setUseOptimized(True)
         cv2.ocl.setUseOpenCL(True)
 
-        self.base_w, self.base_h = 640, 480
-        
         self.map_x = None
         self.map_y = None
         self.prev_fov_params = None
@@ -56,92 +54,92 @@ class DriverDashboardHorizon(Node):
 
         self.win_dashboard = "Driver Dashboard (Main)"
         self.win_original  = "Original View (BEV Guide)"
-        self.win_settings  = "Settings Panel"
+        self.win_set_cam = "Set 1: Camera & BEV"
+        self.win_set_lane = "Set 2: Lane & Lidar"
 
         cv2.namedWindow(self.win_dashboard, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_dashboard, 1280, 720)
-        
         cv2.namedWindow(self.win_original, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_original, 640, 480)
-        
-        cv2.namedWindow(self.win_settings, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(self.win_settings, 500, 1000)
+        cv2.namedWindow(self.win_set_cam, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(self.win_set_cam, 450, 400)
+        cv2.namedWindow(self.win_set_lane, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(self.win_set_lane, 450, 500)
 
-        # [추가됨] 마우스 클릭 좌표를 저장할 변수
         self.clicked_point = None
-        # [추가됨] 대시보드 윈도우에 마우스 콜백 함수 연결
         cv2.setMouseCallback(self.win_dashboard, self.mouse_callback_event)
 
         self.init_trackbars()
         self.ui_params = {}
 
-    # [추가됨] 마우스 클릭 이벤트 처리 함수
     def mouse_callback_event(self, event, x, y, flags, param):
         if event == cv2.EVENT_LBUTTONDOWN:
             self.clicked_point = (x, y)
-            self.get_logger().info(f"Screen clicked at X:{x}, Y:{y}")
 
     def init_trackbars(self):
-        win = self.win_settings
-        cv2.createTrackbar("Use Lidar", win, 0, 1, lambda x: None) 
-        cv2.createTrackbar("Use Undistort", win, 1, 1, lambda x: None) 
-        cv2.createTrackbar("Cam Center X", win, 479, 640, lambda x: None)
-        cv2.createTrackbar("Cam Center Y", win, 269, 480, lambda x: None)
-        cv2.createTrackbar("FOV Omega", win, 870, 2000, lambda x: None) 
-        cv2.createTrackbar("FOV Zoom", win, 727, 2000, lambda x: None)  
+        win1 = self.win_set_cam
+        cv2.createTrackbar("Use Undistort", win1, 1, 1, lambda x: None) 
+        cv2.createTrackbar("Cam Center X", win1, 479, 640, lambda x: None)
+        cv2.createTrackbar("Cam Center Y", win1, 269, 480, lambda x: None)
+        cv2.createTrackbar("FOV Omega", win1, 870, 2000, lambda x: None) 
+        cv2.createTrackbar("FOV Zoom", win1, 727, 2000, lambda x: None)  
+        cv2.createTrackbar("Center X Offset", win1, 500, 1000, lambda x: None)
+        cv2.createTrackbar("View Top W", win1, 150, 800, lambda x: None) # 좁게 시작
+        cv2.createTrackbar("View Btm W", win1, 500, 800, lambda x: None)
+        cv2.createTrackbar("View Top Y", win1, 290, 540, lambda x: None) # 290으로 세팅
+        cv2.createTrackbar("View Btm Y", win1, 480, 540, lambda x: None) # 차체 안보이게 조절
+
+        win2 = self.win_set_lane
+        # [추가됨] 곡률 피팅을 제한할 최대 Y 좌표 (0이 맨 위, 720이 맨 아래)
+        cv2.createTrackbar("Max Fit Dist Y", win2, 150, 720, lambda x: None) 
+
+        cv2.createTrackbar("Use Lidar", win2, 0, 1, lambda x: None) 
+        cv2.createTrackbar("Lidar Zoom", win2, 500, 1000, lambda x: None)
+        cv2.createTrackbar("Lidar Move X", win2, 480, 1000, lambda x: None)
+        cv2.createTrackbar("Lidar Move Y", win2, 500, 1000, lambda x: None)
+        cv2.createTrackbar("Warn Dist", win2, 80, 200, lambda x: None)
+        cv2.createTrackbar("Warn Width", win2, 30, 100, lambda x: None)
+        cv2.createTrackbar("Lidar Flip", win2, 1, 1, lambda x: None)
         
-        cv2.createTrackbar("Center X Offset", win, 500, 1000, lambda x: None)
-        cv2.createTrackbar("View Top W", win, 200, 800, lambda x: None)
-        cv2.createTrackbar("View Btm W", win, 500, 800, lambda x: None)
-        cv2.createTrackbar("View Top Y", win, 300, 540, lambda x: None)
-        cv2.createTrackbar("View Btm Y", win, 540, 540, lambda x: None)
-        
-        cv2.createTrackbar("Lidar Zoom", win, 500, 1000, lambda x: None)
-        cv2.createTrackbar("Lidar Move X", win, 480, 1000, lambda x: None)
-        cv2.createTrackbar("Lidar Move Y", win, 500, 1000, lambda x: None)
-        
-        cv2.createTrackbar("Cut Sky", win, 0, 500, lambda x: None) 
-        cv2.createTrackbar("Warn Dist", win, 80, 200, lambda x: None)
-        cv2.createTrackbar("Warn Width", win, 30, 100, lambda x: None)
-        cv2.createTrackbar("Lidar Flip", win, 1, 1, lambda x: None)
-        
-        cv2.createTrackbar("Lane Color Min", win, 15, 179, lambda x: None)
-        cv2.createTrackbar("Lane Color Max", win, 45, 179, lambda x: None)
-        cv2.createTrackbar("Lane Vivid Min", win, 36, 255, lambda x: None)
-        cv2.createTrackbar("Lane Vivid Max", win, 255, 255, lambda x: None)
-        cv2.createTrackbar("Lane Light Min", win, 145, 255, lambda x: None)
-        cv2.createTrackbar("Lane Light Max", win, 255, 255, lambda x: None)
-        cv2.createTrackbar("Lane Width PX", win, 650, 1200, lambda x: None)
+        cv2.createTrackbar("Lane Color Min", win2, 15, 179, lambda x: None)
+        cv2.createTrackbar("Lane Color Max", win2, 45, 179, lambda x: None)
+        cv2.createTrackbar("Lane Vivid Min", win2, 36, 255, lambda x: None)
+        cv2.createTrackbar("Lane Vivid Max", win2, 255, 255, lambda x: None)
+        cv2.createTrackbar("Lane Light Min", win2, 145, 255, lambda x: None)
+        cv2.createTrackbar("Lane Light Max", win2, 255, 255, lambda x: None)
+        cv2.createTrackbar("Lane Width PX", win2, 650, 1200, lambda x: None)
 
     def fetch_all_trackbars(self):
-        win = self.win_settings
+        w1, w2 = self.win_set_cam, self.win_set_lane
         try:
             self.ui_params = {
-                "use_lidar": cv2.getTrackbarPos("Use Lidar", win) == 1,
-                "use_undistort": cv2.getTrackbarPos("Use Undistort", win) == 1,
-                "cx_cam": cv2.getTrackbarPos("Cam Center X", win),
-                "cy_cam": cv2.getTrackbarPos("Cam Center Y", win),
-                "omega": cv2.getTrackbarPos("FOV Omega", win) / 1000.0 + 1e-5,
-                "zoom": cv2.getTrackbarPos("FOV Zoom", win) / 1000.0 + 0.01,
-                "cx_offset": cv2.getTrackbarPos("Center X Offset", win) - 500,
-                "w_top": cv2.getTrackbarPos("View Top W", win),
-                "w_btm": cv2.getTrackbarPos("View Btm W", win),
-                "y_top": cv2.getTrackbarPos("View Top Y", win),
-                "y_btm": cv2.getTrackbarPos("View Btm Y", win),
-                "lidar_zoom": cv2.getTrackbarPos("Lidar Zoom", win),
-                "lidar_x": cv2.getTrackbarPos("Lidar Move X", win) - 500,
-                "lidar_y": cv2.getTrackbarPos("Lidar Move Y", win) - 500,
-                "cut_sky": cv2.getTrackbarPos("Cut Sky", win),
-                "warn_dist": cv2.getTrackbarPos("Warn Dist", win) / 100.0,
-                "warn_width": cv2.getTrackbarPos("Warn Width", win) / 100.0,
-                "lidar_flip": cv2.getTrackbarPos("Lidar Flip", win) == 1,
-                "hsv_lower": np.array([cv2.getTrackbarPos("Lane Color Min", win),
-                                       cv2.getTrackbarPos("Lane Vivid Min", win),
-                                       cv2.getTrackbarPos("Lane Light Min", win)]),
-                "hsv_upper": np.array([cv2.getTrackbarPos("Lane Color Max", win),
-                                       cv2.getTrackbarPos("Lane Vivid Max", win),
-                                       cv2.getTrackbarPos("Lane Light Max", win)]),
-                "lane_width": cv2.getTrackbarPos("Lane Width PX", win)
+                "use_lidar": cv2.getTrackbarPos("Use Lidar", w2) == 1,
+                "use_undistort": cv2.getTrackbarPos("Use Undistort", w1) == 1,
+                "cx_cam": cv2.getTrackbarPos("Cam Center X", w1),
+                "cy_cam": cv2.getTrackbarPos("Cam Center Y", w1),
+                "omega": cv2.getTrackbarPos("FOV Omega", w1) / 1000.0 + 1e-5,
+                "zoom": cv2.getTrackbarPos("FOV Zoom", w1) / 1000.0 + 0.01,
+                "cx_offset": cv2.getTrackbarPos("Center X Offset", w1) - 500,
+                "w_top": cv2.getTrackbarPos("View Top W", w1),
+                "w_btm": cv2.getTrackbarPos("View Btm W", w1),
+                "y_top": cv2.getTrackbarPos("View Top Y", w1),
+                "y_btm": cv2.getTrackbarPos("View Btm Y", w1),
+                
+                "fit_limit_y": cv2.getTrackbarPos("Max Fit Dist Y", w2), # [추가됨]
+                
+                "lidar_zoom": cv2.getTrackbarPos("Lidar Zoom", w2),
+                "lidar_x": cv2.getTrackbarPos("Lidar Move X", w2) - 500,
+                "lidar_y": cv2.getTrackbarPos("Lidar Move Y", w2) - 500,
+                "warn_dist": cv2.getTrackbarPos("Warn Dist", w2) / 100.0,
+                "warn_width": cv2.getTrackbarPos("Warn Width", w2) / 100.0,
+                "lidar_flip": cv2.getTrackbarPos("Lidar Flip", w2) == 1,
+                "hsv_lower": np.array([cv2.getTrackbarPos("Lane Color Min", w2),
+                                       cv2.getTrackbarPos("Lane Vivid Min", w2),
+                                       cv2.getTrackbarPos("Lane Light Min", w2)]),
+                "hsv_upper": np.array([cv2.getTrackbarPos("Lane Color Max", w2),
+                                       cv2.getTrackbarPos("Lane Vivid Max", w2),
+                                       cv2.getTrackbarPos("Lane Light Max", w2)]),
+                "lane_width": cv2.getTrackbarPos("Lane Width PX", w2)
             }
         except cv2.error:
             pass
@@ -193,22 +191,14 @@ class DriverDashboardHorizon(Node):
             self.new_frame_available = True
 
     def lidar_callback(self, msg):
-        if not self.is_running: return
-        if self.ui_params and not self.ui_params.get("use_lidar", False): return
-        with self.data_lock:
-            self.scan_ranges = np.array(msg.ranges)
-            self.scan_angles = np.linspace(msg.angle_min, msg.angle_max, len(self.scan_ranges))
+        pass # 라이다는 나중에 해결하기로 했으므로 일단 가볍게 패스
 
     def run_gui_loop(self):
         while self.is_running and rclpy.ok():
-            compressed_data, scan_ranges, scan_angles = None, None, None
-
+            compressed_data = None
             with self.data_lock:
                 if self.new_frame_available:
                     compressed_data = self.latest_compressed_data
-                    if self.ui_params.get("use_lidar", False):
-                        scan_ranges = self.scan_ranges.copy()
-                        scan_angles = self.scan_angles.copy()
                     self.new_frame_available = False
             
             if compressed_data is None:
@@ -255,60 +245,48 @@ class DriverDashboardHorizon(Node):
 
             final_view = cv2.warpPerspective(processed_raw, self.M, (self.output_w, self.output_h))
 
-            # --- [추가됨] 마우스 클릭 자동 색상 캘리브레이션 로직 ---
-            # 오버레이(글씨, 박스 등)가 그려지기 전의 순수 이미지를 기준으로 색상을 추출합니다.
+            # 오토 컬러 피커
             if self.clicked_point is not None:
                 cx, cy = self.clicked_point
-                self.clicked_point = None # 초기화
-                
+                self.clicked_point = None
                 if 0 <= cx < self.output_w and 0 <= cy < self.output_h:
-                    # 클릭한 픽셀의 BGR 값을 가져와 HSV로 변환
                     pixel_bgr = final_view[cy, cx]
                     pixel_hsv = cv2.cvtColor(np.uint8([[pixel_bgr]]), cv2.COLOR_BGR2HSV)[0][0]
                     p_h, p_s, p_v = int(pixel_hsv[0]), int(pixel_hsv[1]), int(pixel_hsv[2])
-                    
-                    # 주변 색상을 충분히 포함할 수 있도록 마진(오차 여유분) 설정
-                    margin_h = 15 # 색상(Hue) 마진
-                    margin_s = 50 # 채도(Saturation) 마진
-                    margin_v = 50 # 명도(Value) 마진
-                    
-                    # 트랙바 값을 클릭한 색상 기준으로 자동 셋팅
-                    win = self.win_settings
-                    cv2.setTrackbarPos("Lane Color Min", win, max(0, p_h - margin_h))
-                    cv2.setTrackbarPos("Lane Color Max", win, min(179, p_h + margin_h))
-                    cv2.setTrackbarPos("Lane Vivid Min", win, max(0, p_s - margin_s))
-                    cv2.setTrackbarPos("Lane Vivid Max", win, min(255, p_s + margin_s))
-                    cv2.setTrackbarPos("Lane Light Min", win, max(0, p_v - margin_v))
-                    cv2.setTrackbarPos("Lane Light Max", win, min(255, p_v + margin_v))
-                    
-                    self.get_logger().info(f"Auto Calibrated! Base HSV: [{p_h}, {p_s}, {p_v}]")
+                    margin_h, margin_s, margin_v = 15, 50, 50
+                    w2 = self.win_set_lane
+                    cv2.setTrackbarPos("Lane Color Min", w2, max(0, p_h - margin_h))
+                    cv2.setTrackbarPos("Lane Color Max", w2, min(179, p_h + margin_h))
+                    cv2.setTrackbarPos("Lane Vivid Min", w2, max(0, p_s - margin_s))
+                    cv2.setTrackbarPos("Lane Vivid Max", w2, min(255, p_s + margin_s))
+                    cv2.setTrackbarPos("Lane Light Min", w2, max(0, p_v - margin_v))
+                    cv2.setTrackbarPos("Lane Light Max", w2, min(255, p_v + margin_v))
 
-            # 이하 차선 그리기 및 분할 피팅 (이전과 동일)
-            horizon_y = max(0, min(up["cut_sky"], self.output_h - 10))
-            if horizon_y > 0:
-                cv2.rectangle(final_view, (0, 0), (self.output_w, horizon_y), (0, 0, 0), -1)
+            # [핵심] 한계선(Limit Line) 변수
+            fit_limit_y = up["fit_limit_y"]
+            horizon_y = 0 # 이제 Cut Sky 대신 Fit Limit를 쓰므로 강제 하늘 마스킹은 해제
 
             roi_view = final_view[horizon_y:, :] 
             hsv = cv2.cvtColor(roi_view, cv2.COLOR_BGR2HSV)
-            
-            # 여기서 up["hsv_lower/upper"]는 바로 위에서 트랙바를 통해 업데이트된 값을 즉시 반영합니다.
             mask_roi = cv2.inRange(hsv, up["hsv_lower"], up["hsv_upper"])
-            
             contours, _ = cv2.findContours(mask_roi, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             
             left_pts_x, left_pts_y, right_pts_x, right_pts_y = [], [], [], []
             mid_x = self.output_w // 2
-            split_y = horizon_y + int((self.output_h - horizon_y) * 0.5)
             
-            cv2.line(final_view, (0, split_y), (self.output_w, split_y), (50, 50, 150), 1) 
-            cv2.line(final_view, (mid_x, horizon_y), (mid_x, self.output_h), (100, 100, 100), 1) 
+            # Far(원거리)와 Near(근거리)를 나누는 중간선
+            split_y = fit_limit_y + int((self.output_h - fit_limit_y) * 0.5)
+            
+            # 화면에 가이드라인 그리기
+            cv2.line(final_view, (0, fit_limit_y), (self.output_w, fit_limit_y), (0, 0, 255), 2) # 빨간 한계선
+            cv2.putText(final_view, "MAX FIT LIMIT", (20, fit_limit_y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+            cv2.line(final_view, (0, split_y), (self.output_w, split_y), (50, 50, 150), 1) # 중간선
+            cv2.line(final_view, (mid_x, 0), (mid_x, self.output_h), (100, 100, 100), 1) # 세로 중앙선
 
             for cnt in contours:
                 if cv2.contourArea(cnt) > 150:
-                    cnt[:, 0, 1] += horizon_y 
                     x_box, y_box, w_box, h_box = cv2.boundingRect(cnt)
                     cx_box = x_box + w_box // 2
-                    
                     cv2.drawContours(final_view, [cnt], -1, (0, 200, 100), 2)
 
                     pts = cnt.reshape(-1, 2)[::10] 
@@ -322,6 +300,15 @@ class DriverDashboardHorizon(Node):
             l_arr_x, l_arr_y = np.array(left_pts_x), np.array(left_pts_y)
             r_arr_x, r_arr_y = np.array(right_pts_x), np.array(right_pts_y)
 
+            # [중요] 한계선(fit_limit_y)보다 아래(가까운 쪽)에 있는 데이터만 남기기! (거리를 똑같이 제한)
+            if len(l_arr_y) > 0:
+                valid_l = l_arr_y >= fit_limit_y
+                l_arr_x, l_arr_y = l_arr_x[valid_l], l_arr_y[valid_l]
+            if len(r_arr_y) > 0:
+                valid_r = r_arr_y >= fit_limit_y
+                r_arr_x, r_arr_y = r_arr_x[valid_r], r_arr_y[valid_r]
+
+            # 남은 데이터로 분할 피팅 (근거리/원거리)
             l_near_mask = l_arr_y >= split_y
             l_near_x, l_near_y = l_arr_x[l_near_mask], l_arr_y[l_near_mask]
             l_far_x, l_far_y = l_arr_x[~l_near_mask], l_arr_y[~l_near_mask]
@@ -336,7 +323,9 @@ class DriverDashboardHorizon(Node):
 
             l_far_poly = self.robust_polyfit(l_far_y, l_far_x) if len(l_far_x) > 0 else None
             r_far_poly = self.robust_polyfit(r_far_y, r_far_x) if len(r_far_x) > 0 else None
-            center_far_poly = self.compute_center_poly(l_far_poly, r_far_poly, horizon_y, split_y, half_width)
+            
+            # Far 곡선은 fit_limit_y 까지만 계산
+            center_far_poly = self.compute_center_poly(l_far_poly, r_far_poly, fit_limit_y, split_y, half_width)
 
             ui_x, ui_y, ui_box_w, ui_box_h = self.output_w - 380, 80, 360, 130
             cv2.rectangle(final_view, (ui_x, ui_y), (ui_x + ui_box_w, ui_y + ui_box_h), (30, 30, 30), -1)
@@ -349,7 +338,7 @@ class DriverDashboardHorizon(Node):
                 cv2.polylines(final_view, [pts_near], False, (0, 165, 255), 6)
 
             if center_far_poly is not None:
-                plot_y_far = np.linspace(max(horizon_y, 0), split_y, 25)
+                plot_y_far = np.linspace(fit_limit_y, split_y, 25)
                 plot_x_far = np.polyval(center_far_poly, plot_y_far)
                 pts_far = np.vstack((plot_x_far, plot_y_far)).astype(np.int32).T
                 cv2.polylines(final_view, [pts_far], False, (255, 100, 0), 6)
@@ -362,43 +351,6 @@ class DriverDashboardHorizon(Node):
             else:
                 cv2.putText(final_view, "Near Fit Failed", (ui_x + 70, ui_y + 75), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
 
-            self.warning_level = 0
-            if up["use_lidar"]:
-                lidar_center_x = self.output_w//2 + up["lidar_x"]
-                lidar_bottom_y = self.output_h + up["lidar_y"]
-                roi_w_px = int(up["warn_width"] * up["lidar_zoom"])
-                roi_h_px = int(up["warn_dist"] * up["lidar_zoom"])
-
-                if scan_ranges is not None and len(scan_ranges) > 0:
-                    valid = (scan_ranges > 0.05) & (scan_ranges < 5.0) & np.isfinite(scan_ranges)
-                    if np.any(valid): 
-                        r = scan_ranges[valid]
-                        theta = scan_angles[valid] + (np.pi if up["lidar_flip"] else 0)
-                        x, y = r*np.cos(theta), r*np.sin(theta)
-                        u = (lidar_center_x - (y * up["lidar_zoom"])).astype(np.int32)
-                        v = (lidar_bottom_y - (x * up["lidar_zoom"])).astype(np.int32)
-                        
-                        screen = (u>=0) & (u<self.output_w) & (v>horizon_y) & (v<self.output_h)
-                        x_f, y_f, u_f, v_f = x[screen], y[screen], u[screen], v[screen]
-                        
-                        if len(x_f) > 0:
-                            roi_mask = (x_f > 0) & (x_f < up["warn_dist"]) & (np.abs(y_f) < up["warn_width"])
-                            safe_u, safe_v = u_f[~roi_mask], v_f[~roi_mask]
-                            final_view[safe_v, safe_u] = (150, 150, 150)
-                            final_view[safe_v, np.clip(safe_u+1, 0, self.output_w-1)] = (150, 150, 150)
-                            final_view[np.clip(safe_v+1, 0, self.output_h-1), safe_u] = (150, 150, 150)
-
-                            if np.sum(roi_mask) > 5:
-                                self.min_dist = np.min(x_f[roi_mask])
-                                if self.min_dist < 0.5: self.warning_level = 2
-                                elif self.min_dist < 0.8: self.warning_level = 1
-                                for uu, vv in zip(u_f[roi_mask], v_f[roi_mask]):
-                                    cv2.circle(final_view, (uu, vv), 5, (0, 0, 255), -1)
-
-                box_color = (0, 0, 255) if self.warning_level==2 else (0, 165, 255) if self.warning_level==1 else (200, 200, 200)
-                cv2.rectangle(final_view, (lidar_center_x-roi_w_px, lidar_bottom_y-roi_h_px),
-                                          (lidar_center_x+roi_w_px, lidar_bottom_y), box_color, 3 if self.warning_level else 1)
-
             cv2.rectangle(final_view, (0, 0), (self.output_w, 60), (20, 20, 20), -1)
 
             dt = time.time() - self.prev_time
@@ -406,16 +358,8 @@ class DriverDashboardHorizon(Node):
             self.fps = 0.9 * self.fps + 0.1 * (1/dt if dt>0 else 0)
 
             cv2.putText(final_view, f"FPS: {self.fps:.1f}", (20, 40), cv2.FONT_HERSHEY_DUPLEX, 0.8, (200, 200, 200), 1)
-            cv2.putText(final_view, f"L_Pts:{len(left_pts_x)} R_Pts:{len(right_pts_x)}", (200, 40), cv2.FONT_HERSHEY_DUPLEX, 0.8, (0, 255, 0), 1)
-            
-            status_text = "STATUS: SAFE" if self.warning_level == 0 else f"WARN {self.min_dist*100:.0f}cm"
-            color = (255, 255, 255) if self.warning_level == 0 else (0, 165, 255) if self.warning_level == 1 else (0, 0, 255)
-            if up["use_lidar"]:
-                cv2.putText(final_view, status_text, (self.output_w//2-120, 40), cv2.FONT_HERSHEY_DUPLEX, 0.9, color, 2 if self.warning_level else 1)
-            else:
-                cv2.putText(final_view, "LIDAR OFF (CAM MODE)", (self.output_w//2-150, 40), cv2.FONT_HERSHEY_DUPLEX, 0.9, (150, 150, 150), 1)
-
-            # [추가됨] 마우스 픽업 안내 텍스트 표시
+            cv2.putText(final_view, f"L_Pts:{len(l_arr_x)} R_Pts:{len(r_arr_x)}", (200, 40), cv2.FONT_HERSHEY_DUPLEX, 0.8, (0, 255, 0), 1)
+            cv2.putText(final_view, "LIDAR OFF (CAM MODE)", (self.output_w//2-150, 40), cv2.FONT_HERSHEY_DUPLEX, 0.9, (150, 150, 150), 1)
             cv2.putText(final_view, "Click lane to auto-pick color", (self.output_w - 380, 40), cv2.FONT_HERSHEY_DUPLEX, 0.7, (0, 255, 255), 1)
 
             original_display = processed_raw.copy()
