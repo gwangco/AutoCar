@@ -51,7 +51,6 @@ class DriverDashboardHorizon(Node):
 
         self.best_center_near = None
         self.best_center_far = None
-        # [수정] 스무딩(관성) 비율 대폭 증가: 노이즈로 인한 덜덜거림(Jittering) 방지
         self.alpha = 0.85  
         self.learned_lane_width = None 
 
@@ -313,17 +312,16 @@ class DriverDashboardHorizon(Node):
                 win_y_low = self.output_h - (window + 1) * window_height
                 win_y_high = self.output_h - window * window_height
                 
-                # --- [핵심 수정 1] 동적 마진(Dynamic Margin) 적용 ---
-                # 직전 윈도우에서 꺾인 정도(dx)가 크면, 다음 탐색 범위를 넓혀서 급커브 이탈 방지
-                dynamic_margin_l = int(base_margin + abs(left_dx) * 0.8)
-                dynamic_margin_r = int(base_margin + abs(right_dx) * 0.8)
+                # [핵심 수정 1] 급커브 대응 동적 마진 대폭 강화 (0.8 -> 1.5)
+                # 커브가 급할수록 다음 윈도우에서 찾아야 할 좌우 범위(margin)를 넓게 펼칩니다.
+                dynamic_margin_l = int(base_margin + abs(left_dx) * 1.5)
+                dynamic_margin_r = int(base_margin + abs(right_dx) * 1.5)
 
                 win_xleft_low = int(leftx_current - dynamic_margin_l)
                 win_xleft_high = int(leftx_current + dynamic_margin_l)
                 win_xright_low = int(rightx_current - dynamic_margin_r)
                 win_xright_high = int(rightx_current + dynamic_margin_r)
 
-                # 중앙선 침범 방지벽
                 current_mid = (leftx_current + rightx_current) / 2.0
                 win_xleft_high = min(win_xleft_high, int(current_mid - 20))
                 win_xright_low = max(win_xright_low, int(current_mid + 20))
@@ -398,11 +396,14 @@ class DriverDashboardHorizon(Node):
             mask_l_far = (lefty < split_y) & (lefty >= fit_limit_y)
             mask_r_far = (righty < split_y) & (righty >= fit_limit_y)
 
-            valid_l_near, l_fit_near = self.check_valid_lane(mask_l_near, lefty, leftx, min_pts=80, min_y_spread=60, max_curve=0.005)
-            valid_r_near, r_fit_near = self.check_valid_lane(mask_r_near, righty, rightx, min_pts=80, min_y_spread=60, max_curve=0.005)
+            # [핵심 수정 2] 곡률(max_curve) 및 최소 픽셀 범위(min_y_spread) 조건 대폭 완화
+            # 기존 max_curve 0.005 -> 0.08 로 크게 늘려 급격히 휘어지는 궤적도 수용합니다.
+            # y_spread도 60 -> 30으로 줄여 화면 옆으로 빠르게 사라지는 커브도 유효하게 처리합니다.
+            valid_l_near, l_fit_near = self.check_valid_lane(mask_l_near, lefty, leftx, min_pts=40, min_y_spread=30, max_curve=0.08)
+            valid_r_near, r_fit_near = self.check_valid_lane(mask_r_near, righty, rightx, min_pts=40, min_y_spread=30, max_curve=0.08)
             
-            valid_l_far, l_fit_far = self.check_valid_lane(mask_l_far, lefty, leftx, min_pts=20, min_y_spread=20, max_curve=0.015)
-            valid_r_far, r_fit_far = self.check_valid_lane(mask_r_far, righty, rightx, min_pts=20, min_y_spread=20, max_curve=0.015)
+            valid_l_far, l_fit_far = self.check_valid_lane(mask_l_far, lefty, leftx, min_pts=15, min_y_spread=15, max_curve=0.15)
+            valid_r_far, r_fit_far = self.check_valid_lane(mask_r_far, righty, rightx, min_pts=15, min_y_spread=15, max_curve=0.15)
 
             if valid_l_near and valid_r_near:
                 bot_y = self.output_h
