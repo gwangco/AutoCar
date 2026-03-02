@@ -4,6 +4,7 @@ from sensor_msgs.msg import CompressedImage, LaserScan
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.callback_groups import ReentrantCallbackGroup
+
 import cv2
 import numpy as np
 import time
@@ -79,19 +80,39 @@ class DriverDashboardHorizon(Node):
 
         self.inlier_residual_px = 25.0
 
+        # ----- Connected Components(연결요소) 필터 파라미터 -----
+        self.cc_min_area = 80
+        self.cc_min_h = 18
+        self.cc_max_w = 220
+        self.cc_max_aspect = 1.10
+        self.cc_keep_top_per_side = 12
+
+        # ----- Lidar latest data -----
+        self.latest_scan = None
+
+        # Windows
         self.win_dashboard = "Driver Dashboard (Main)"
         self.win_original = "Original View (BEV Guide)"
         self.win_set_cam = "Set 1: Camera & BEV"
-        self.win_set_lane = "Set 2: Lane & Lidar"
+
+        # ---- Set 2 split: Lane / Lidar ----
+        self.win_set_lane = "Set 2A: Lane"
+        self.win_set_lidar = "Set 2B: Lidar"
 
         cv2.namedWindow(self.win_dashboard, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_dashboard, 1280, 720)
+
         cv2.namedWindow(self.win_original, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_original, 640, 480)
+
         cv2.namedWindow(self.win_set_cam, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_set_cam, 450, 400)
+
         cv2.namedWindow(self.win_set_lane, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_set_lane, 450, 600)
+
+        cv2.namedWindow(self.win_set_lidar, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(self.win_set_lidar, 450, 260)
 
         self.clicked_point = None
         cv2.setMouseCallback(self.win_dashboard, self.mouse_callback_event)
@@ -104,6 +125,7 @@ class DriverDashboardHorizon(Node):
             self.clicked_point = (x, y)
 
     def init_trackbars(self):
+        # ---- Set 1: Camera/BEV ----
         win1 = self.win_set_cam
         cv2.createTrackbar("Use Undistort", win1, 1, 1, lambda x: None)
         cv2.createTrackbar("Cam Center X", win1, 479, 640, lambda x: None)
@@ -116,37 +138,48 @@ class DriverDashboardHorizon(Node):
         cv2.createTrackbar("View Top Y", win1, 300, 540, lambda x: None)
         cv2.createTrackbar("View Btm Y", win1, 473, 540, lambda x: None)
 
-        win2 = self.win_set_lane
-        cv2.createTrackbar("Cut Horizon Y", win2, 0, 360, lambda x: None)
-        cv2.createTrackbar("Max Fit Dist Y", win2, 250, 720, lambda x: None)
-        cv2.createTrackbar("Split Y (Near/Far)", win2, 500, 720, lambda x: None)
-        cv2.createTrackbar("Lane Width Init", win2, 600, 1200, lambda x: None)
+        # ---- Set 2A: Lane ----
+        win_lane = self.win_set_lane
+        cv2.createTrackbar("Cut Horizon Y", win_lane, 0, 360, lambda x: None)
+        cv2.createTrackbar("Max Fit Dist Y", win_lane, 250, 720, lambda x: None)
+        cv2.createTrackbar("Split Y (Near/Far)", win_lane, 500, 720, lambda x: None)
+        cv2.createTrackbar("Lane Width Init", win_lane, 600, 1200, lambda x: None)
+        cv2.createTrackbar("Offset Eval Y", win_lane, 719, 719, lambda x: None)
 
-        cv2.createTrackbar("Offset Eval Y", win2, 719, 719, lambda x: None)
+        cv2.createTrackbar("Lane Color Min", win_lane, 5, 179, lambda x: None)
+        cv2.createTrackbar("Lane Color Max", win_lane, 35, 179, lambda x: None)
+        cv2.createTrackbar("Lane Vivid Min", win_lane, 52, 255, lambda x: None)
+        cv2.createTrackbar("Lane Vivid Max", win_lane, 152, 255, lambda x: None)
+        cv2.createTrackbar("Lane Light Min", win_lane, 127, 255, lambda x: None)
+        cv2.createTrackbar("Lane Light Max", win_lane, 227, 255, lambda x: None)
 
-        cv2.createTrackbar("Use Lidar", win2, 0, 1, lambda x: None)
-        cv2.createTrackbar("Lidar Zoom", win2, 500, 1000, lambda x: None)
-        cv2.createTrackbar("Lidar Move X", win2, 480, 1000, lambda x: None)
-        cv2.createTrackbar("Lidar Move Y", win2, 500, 1000, lambda x: None)
-        cv2.createTrackbar("Warn Dist", win2, 80, 200, lambda x: None)
-        cv2.createTrackbar("Warn Width", win2, 30, 100, lambda x: None)
-        cv2.createTrackbar("Lidar Flip", win2, 1, 1, lambda x: None)
+        cv2.createTrackbar("Sliding Windows", win_lane, 12, 20, lambda x: None)
+        cv2.createTrackbar("Window Margin", win_lane, 120, 300, lambda x: None)
 
-        cv2.createTrackbar("Lane Color Min", win2, 5, 179, lambda x: None)
-        cv2.createTrackbar("Lane Color Max", win2, 35, 179, lambda x: None)
-        cv2.createTrackbar("Lane Vivid Min", win2, 52, 255, lambda x: None)
-        cv2.createTrackbar("Lane Vivid Max", win2, 152, 255, lambda x: None)
-        cv2.createTrackbar("Lane Light Min", win2, 127, 255, lambda x: None)
-        cv2.createTrackbar("Lane Light Max", win2, 227, 255, lambda x: None)
-
-        cv2.createTrackbar("Sliding Windows", win2, 12, 20, lambda x: None)
-        cv2.createTrackbar("Window Margin", win2, 120, 300, lambda x: None)
+        # ---- Set 2B: Lidar ----
+        win_lidar = self.win_set_lidar
+        cv2.createTrackbar("Use Lidar", win_lidar, 0, 1, lambda x: None)
+        cv2.createTrackbar("Lidar Zoom", win_lidar, 500, 1000, lambda x: None)
+        cv2.createTrackbar("Lidar Move X", win_lidar, 480, 1000, lambda x: None)
+        cv2.createTrackbar("Lidar Move Y", win_lidar, 500, 1000, lambda x: None)
+        cv2.createTrackbar("Warn Dist", win_lidar, 80, 200, lambda x: None)
+        cv2.createTrackbar("Warn Width", win_lidar, 30, 100, lambda x: None)
+        cv2.createTrackbar("Lidar Flip", win_lidar, 1, 1, lambda x: None)
 
     def fetch_all_trackbars(self):
-        w1, w2 = self.win_set_cam, self.win_set_lane
+        w1 = self.win_set_cam
+        w_lane = self.win_set_lane
+        w_lidar = self.win_set_lidar
         try:
             self.ui_params = {
-                "use_lidar": cv2.getTrackbarPos("Use Lidar", w2) == 1,
+                "use_lidar": cv2.getTrackbarPos("Use Lidar", w_lidar) == 1,
+                "lidar_zoom": cv2.getTrackbarPos("Lidar Zoom", w_lidar) / 1000.0,
+                "lidar_move_x": cv2.getTrackbarPos("Lidar Move X", w_lidar) - 500,
+                "lidar_move_y": cv2.getTrackbarPos("Lidar Move Y", w_lidar) - 500,
+                "warn_dist": cv2.getTrackbarPos("Warn Dist", w_lidar) / 100.0,
+                "warn_width": cv2.getTrackbarPos("Warn Width", w_lidar) / 100.0,
+                "lidar_flip": cv2.getTrackbarPos("Lidar Flip", w_lidar) == 1,
+
                 "use_undistort": cv2.getTrackbarPos("Use Undistort", w1) == 1,
                 "cx_cam": cv2.getTrackbarPos("Cam Center X", w1),
                 "cy_cam": cv2.getTrackbarPos("Cam Center Y", w1),
@@ -158,24 +191,24 @@ class DriverDashboardHorizon(Node):
                 "y_top": cv2.getTrackbarPos("View Top Y", w1),
                 "y_btm": cv2.getTrackbarPos("View Btm Y", w1),
 
-                "cut_y": cv2.getTrackbarPos("Cut Horizon Y", w2),
-                "fit_limit_y": cv2.getTrackbarPos("Max Fit Dist Y", w2),
-                "split_y": cv2.getTrackbarPos("Split Y (Near/Far)", w2),
-                "lane_width_init": cv2.getTrackbarPos("Lane Width Init", w2),
-                "offset_eval_y": cv2.getTrackbarPos("Offset Eval Y", w2),
+                "cut_y": cv2.getTrackbarPos("Cut Horizon Y", w_lane),
+                "fit_limit_y": cv2.getTrackbarPos("Max Fit Dist Y", w_lane),
+                "split_y": cv2.getTrackbarPos("Split Y (Near/Far)", w_lane),
+                "lane_width_init": cv2.getTrackbarPos("Lane Width Init", w_lane),
+                "offset_eval_y": cv2.getTrackbarPos("Offset Eval Y", w_lane),
 
                 "hsv_lower": np.array([
-                    cv2.getTrackbarPos("Lane Color Min", w2),
-                    cv2.getTrackbarPos("Lane Vivid Min", w2),
-                    cv2.getTrackbarPos("Lane Light Min", w2)
+                    cv2.getTrackbarPos("Lane Color Min", w_lane),
+                    cv2.getTrackbarPos("Lane Vivid Min", w_lane),
+                    cv2.getTrackbarPos("Lane Light Min", w_lane)
                 ]),
                 "hsv_upper": np.array([
-                    cv2.getTrackbarPos("Lane Color Max", w2),
-                    cv2.getTrackbarPos("Lane Vivid Max", w2),
-                    cv2.getTrackbarPos("Lane Light Max", w2)
+                    cv2.getTrackbarPos("Lane Color Max", w_lane),
+                    cv2.getTrackbarPos("Lane Vivid Max", w_lane),
+                    cv2.getTrackbarPos("Lane Light Max", w_lane)
                 ]),
-                "nwindows": max(5, cv2.getTrackbarPos("Sliding Windows", w2)),
-                "margin": max(40, cv2.getTrackbarPos("Window Margin", w2)),
+                "nwindows": max(5, cv2.getTrackbarPos("Sliding Windows", w_lane)),
+                "margin": max(40, cv2.getTrackbarPos("Window Margin", w_lane)),
             }
         except cv2.error:
             pass
@@ -194,15 +227,17 @@ class DriverDashboardHorizon(Node):
         map_y = (Rd * np.sin(Theta) * sc + cy).astype(np.float32)
         return map_x, map_y
 
-    def cam_callback(self, data):
+    def cam_callback(self, data: CompressedImage):
         if not self.is_running:
             return
         with self.data_lock:
             self.latest_compressed_data = data.data
             self.new_frame_available = True
 
-    def lidar_callback(self, msg):
-        pass
+    def lidar_callback(self, msg: LaserScan):
+        # 필요하면 이후 오버레이/경고 로직 추가
+        with self.data_lock:
+            self.latest_scan = msg
 
     def smooth_fit(self, current_fit, best_fit):
         if current_fit is None:
@@ -211,7 +246,6 @@ class DriverDashboardHorizon(Node):
             return current_fit
         return self.alpha * best_fit + (1.0 - self.alpha) * current_fit
 
-    # -------- polyfit + RankWarning check --------
     def polyfit_with_rankcheck(self, y, x, deg=2):
         y = np.asarray(y, dtype=np.float64)
         x = np.asarray(x, dtype=np.float64)
@@ -225,9 +259,63 @@ class DriverDashboardHorizon(Node):
 
         return p, warned
 
-    # -------- Robust lane fit (inlier refit + RankWarning gate) --------
+    def filter_mask_by_connected_components(self, mask_u8, fit_limit_y, split_y):
+        if mask_u8 is None:
+            return mask_u8
+
+        h, w = mask_u8.shape[:2]
+        if h == 0 or w == 0:
+            return mask_u8
+
+        if fit_limit_y > 0:
+            mask_u8[:fit_limit_y, :] = 0
+
+        bin01 = (mask_u8 > 0).astype(np.uint8)
+        num, labels, stats, centroids = cv2.connectedComponentsWithStats(bin01, connectivity=8)
+        if num <= 1:
+            return mask_u8
+
+        midx = w * 0.5
+        left_cands = []
+        right_cands = []
+
+        for lab in range(1, num):
+            x, y, ww, hh, area = stats[lab]
+            if area < int(self.cc_min_area):
+                continue
+            if hh < int(self.cc_min_h):
+                continue
+            if ww > int(self.cc_max_w):
+                continue
+
+            aspect = float(ww) / float(hh + 1e-6)
+            if aspect > float(self.cc_max_aspect):
+                continue
+
+            cx, cy = centroids[lab]
+            if cx < midx:
+                left_cands.append((area, lab))
+            else:
+                right_cands.append((area, lab))
+
+        left_cands.sort(reverse=True)
+        right_cands.sort(reverse=True)
+
+        keep_left = set([lab for _, lab in left_cands[:int(self.cc_keep_top_per_side)]])
+        keep_right = set([lab for _, lab in right_cands[:int(self.cc_keep_top_per_side)]])
+        keep = keep_left | keep_right
+
+        if len(keep) == 0:
+            return np.zeros_like(mask_u8)
+
+        out = np.zeros_like(mask_u8)
+        for lab in keep:
+            out[labels == lab] = 255
+        return out
+
     def check_valid_lane(self, mask, y_pts, x_pts,
-                         min_pts=80, min_y_spread=60, max_curve=0.01):
+                         min_pts=80, min_y_spread=60, max_curve=0.01,
+                         max_y_gap=None):
         if np.sum(mask) < int(min_pts):
             return False, None
 
@@ -239,6 +327,29 @@ class DriverDashboardHorizon(Node):
         y_spread = float(np.max(y) - np.min(y))
         if y_spread < float(min_y_spread):
             return False, None
+
+        order = np.argsort(y)
+        y = y[order]
+        x = x[order]
+
+        if max_y_gap is not None and y.size >= int(min_pts):
+            gaps = np.diff(y)
+            if gaps.size > 0:
+                max_gap = float(np.max(gaps))
+                if (max_gap > float(max_y_gap)) and (max_gap > 0.35 * y_spread):
+                    cut = int(np.argmax(gaps) + 1)
+                    y1, x1 = y[:cut], x[:cut]
+                    y2, x2 = y[cut:], x[cut:]
+                    if y2.size > y1.size:
+                        y, x = y2, x2
+                    else:
+                        y, x = y1, x1
+
+                    if y.size < int(min_pts):
+                        return False, None
+                    y_spread = float(np.max(y) - np.min(y))
+                    if y_spread < float(min_y_spread):
+                        return False, None
 
         fit0, warned0 = self.polyfit_with_rankcheck(y, x, 2)
         if fit0 is None or warned0:
@@ -269,16 +380,10 @@ class DriverDashboardHorizon(Node):
 
         return True, fit
 
-    # -------- Center helpers --------
     def eval_poly(self, fit, y):
         return fit[0]*y*y + fit[1]*y + fit[2]
 
     def normal_offset_refit(self, base_fit, y0, y1, d, sign, n=80):
-        """
-        base_fit: polynomial x(y)
-        d: offset distance (pixels, BEV에서 차선폭/2)
-        sign: +1 => 오른쪽, -1 => 왼쪽 (BEV 화면 기준)
-        """
         if base_fit is None:
             return None, None, None
 
@@ -293,7 +398,6 @@ class DriverDashboardHorizon(Node):
         m = (2.0*base_fit[0]*ys + base_fit[1]).astype(np.float32)  # dx/dy
         denom = np.sqrt(1.0 + m*m).astype(np.float32) + 1e-6
 
-        # normal: (1, -m) / sqrt(1+m^2)
         nx = 1.0 / denom
         ny = -m / denom
 
@@ -310,7 +414,6 @@ class DriverDashboardHorizon(Node):
         y_use = y_off[ok].astype(np.float32)
         x_use = x_off[ok].astype(np.float32)
 
-        # sort by y and drop near-duplicate y (stability)
         order = np.argsort(y_use)
         y_use = y_use[order]
         x_use = x_use[order]
@@ -330,7 +433,6 @@ class DriverDashboardHorizon(Node):
 
         return fit, float(np.min(y_use)), float(np.max(y_use))
 
-    # -------- Center gate update --------
     def gate_update_center(self, best_fit, new_fit, miss_count, status_now, status_prev):
         if new_fit is None:
             miss_count += 1
@@ -362,7 +464,9 @@ class DriverDashboardHorizon(Node):
                     self.new_frame_available = False
 
             if compressed_data is None:
-                cv2.waitKey(1)
+                k = cv2.waitKey(1) & 0xFF
+                if k == 27 or k == ord('q'):
+                    self.is_running = False
                 continue
 
             np_arr = np.frombuffer(compressed_data, np.uint8)
@@ -425,13 +529,13 @@ class DriverDashboardHorizon(Node):
                     pixel_hsv = cv2.cvtColor(np.uint8([[pixel_bgr]]), cv2.COLOR_BGR2HSV)[0][0]
                     p_h, p_s, p_v = int(pixel_hsv[0]), int(pixel_hsv[1]), int(pixel_hsv[2])
                     margin_h, margin_s, margin_v = 15, 50, 50
-                    w2 = self.win_set_lane
-                    cv2.setTrackbarPos("Lane Color Min", w2, max(0, p_h - margin_h))
-                    cv2.setTrackbarPos("Lane Color Max", w2, min(179, p_h + margin_h))
-                    cv2.setTrackbarPos("Lane Vivid Min", w2, max(0, p_s - margin_s))
-                    cv2.setTrackbarPos("Lane Vivid Max", w2, min(255, p_s + margin_s))
-                    cv2.setTrackbarPos("Lane Light Min", w2, max(0, p_v - margin_v))
-                    cv2.setTrackbarPos("Lane Light Max", w2, min(255, p_v + margin_v))
+                    w_lane = self.win_set_lane
+                    cv2.setTrackbarPos("Lane Color Min", w_lane, max(0, p_h - margin_h))
+                    cv2.setTrackbarPos("Lane Color Max", w_lane, min(179, p_h + margin_h))
+                    cv2.setTrackbarPos("Lane Vivid Min", w_lane, max(0, p_s - margin_s))
+                    cv2.setTrackbarPos("Lane Vivid Max", w_lane, min(255, p_s + margin_s))
+                    cv2.setTrackbarPos("Lane Light Min", w_lane, max(0, p_v - margin_v))
+                    cv2.setTrackbarPos("Lane Light Max", w_lane, min(255, p_v + margin_v))
 
             fit_limit_y = int(max(up["fit_limit_y"], cut_y))
             split_y = int(max(fit_limit_y + 80, min(up["split_y"], self.output_h - 50)))
@@ -446,6 +550,9 @@ class DriverDashboardHorizon(Node):
             binary_mask = cv2.morphologyEx(binary_mask, cv2.MORPH_CLOSE, kernel)
 
             binary_mask[:fit_limit_y, :] = 0
+
+            # ---- CC filter (big blob 제거) ----
+            binary_mask = self.filter_mask_by_connected_components(binary_mask, fit_limit_y, split_y)
             binary_warped = binary_mask // 255
 
             # ---- Histogram base ----
@@ -568,15 +675,24 @@ class DriverDashboardHorizon(Node):
             mask_l_far = (lefty < split_y) & (lefty >= fit_limit_y)
             mask_r_far = (righty < split_y) & (righty >= fit_limit_y)
 
-            # NEAR
-            valid_l_near, l_fit_near = self.check_valid_lane(mask_l_near, lefty, leftx, min_pts=80, min_y_spread=60, max_curve=0.01)
-            valid_r_near, r_fit_near = self.check_valid_lane(mask_r_near, righty, rightx, min_pts=80, min_y_spread=60, max_curve=0.01)
+            valid_l_near, l_fit_near = self.check_valid_lane(
+                mask_l_near, lefty, leftx, min_pts=80, min_y_spread=60, max_curve=0.01,
+                max_y_gap=None
+            )
+            valid_r_near, r_fit_near = self.check_valid_lane(
+                mask_r_near, righty, rightx, min_pts=80, min_y_spread=60, max_curve=0.01,
+                max_y_gap=None
+            )
 
-            # FAR (위쪽 흔들림 줄이기 위해 조건 강화)
-            valid_l_far, l_fit_far = self.check_valid_lane(mask_l_far, lefty, leftx, min_pts=90, min_y_spread=80, max_curve=0.02)
-            valid_r_far, r_fit_far = self.check_valid_lane(mask_r_far, righty, rightx, min_pts=90, min_y_spread=80, max_curve=0.02)
+            valid_l_far, l_fit_far = self.check_valid_lane(
+                mask_l_far, lefty, leftx, min_pts=90, min_y_spread=80, max_curve=0.02,
+                max_y_gap=35.0
+            )
+            valid_r_far, r_fit_far = self.check_valid_lane(
+                mask_r_far, righty, rightx, min_pts=90, min_y_spread=80, max_curve=0.02,
+                max_y_gap=35.0
+            )
 
-            # lane width update (BOTH near only)
             if valid_l_near and valid_r_near:
                 y_mid = float((split_y + (self.output_h - 1)) / 2.0)
                 l_x_mid = self.eval_poly(l_fit_near, y_mid)
@@ -585,7 +701,6 @@ class DriverDashboardHorizon(Node):
                 if 200.0 < detected_width < 1000.0:
                     self.learned_lane_width = 0.95 * float(self.learned_lane_width) + 0.05 * detected_width
 
-            # ---------------- Center fit ----------------
             center_fit_near = None
             status_near = "NONE"
             y0_near = y1_near = None
@@ -628,7 +743,6 @@ class DriverDashboardHorizon(Node):
                 center_fit_far, y0_far, y1_far = self.normal_offset_refit(r_fit_far, y0, y1, d, sign=-1, n=80)
                 status_far = "RIGHT ONLY"
 
-            # ---- Gate update ----
             self.best_center_near, self.miss_center_near = self.gate_update_center(
                 self.best_center_near, center_fit_near, self.miss_center_near, status_near, self.prev_status_near
             )
@@ -638,11 +752,9 @@ class DriverDashboardHorizon(Node):
             self.prev_status_near = status_near
             self.prev_status_far = status_far
 
-            # ---- ploty ----
             ploty_near = np.linspace(split_y, self.output_h - 1, max(2, int(self.output_h - split_y)))
             ploty_far = np.linspace(fit_limit_y, split_y - 1, max(2, int(split_y - fit_limit_y)))
 
-            # ---- draw lanes ----
             if valid_l_near:
                 l_fitx_near = l_fit_near[0]*ploty_near**2 + l_fit_near[1]*ploty_near + l_fit_near[2]
                 cv2.polylines(out_img, np.int32([np.transpose(np.vstack([l_fitx_near, ploty_near]))]), False, (0, 0, 255), 3)
@@ -657,7 +769,6 @@ class DriverDashboardHorizon(Node):
                 r_fitx_far = r_fit_far[0]*ploty_far**2 + r_fit_far[1]*ploty_far + r_fit_far[2]
                 cv2.polylines(out_img, np.int32([np.transpose(np.vstack([r_fitx_far, ploty_far]))]), False, (255, 0, 0), 2)
 
-            # ---- draw center with y clamp ----
             if self.best_center_near is not None and y0_near is not None and y1_near is not None:
                 py = ploty_near[(ploty_near >= y0_near) & (ploty_near <= y1_near)]
                 if py.size >= 2:
@@ -670,13 +781,11 @@ class DriverDashboardHorizon(Node):
                     c_fitx_far = self.eval_poly(self.best_center_far, py)
                     cv2.polylines(out_img, np.int32([np.transpose(np.vstack([c_fitx_far, py]))]), False, (0, 255, 255), 5)
 
-            # ---- visualize pixels ----
             if left_lane_inds.size > 0:
                 out_img[nonzeroy[left_lane_inds], nonzerox[left_lane_inds]] = [0, 0, 255]
             if right_lane_inds.size > 0:
                 out_img[nonzeroy[right_lane_inds], nonzerox[right_lane_inds]] = [255, 0, 0]
 
-            # ---- ref lines ----
             cv2.line(out_img, (0, fit_limit_y), (self.output_w, fit_limit_y), (0, 0, 255), 2)
             cv2.putText(out_img, "MAX FIT LIMIT", (20, max(20, fit_limit_y - 10)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
@@ -689,7 +798,6 @@ class DriverDashboardHorizon(Node):
             cv2.putText(out_img, "OFFSET EVAL Y", (20, max(20, offset_eval_y - 10)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (180, 180, 180), 1)
 
-            # ---- header ----
             cv2.rectangle(out_img, (0, 0), (self.output_w, 60), (20, 20, 20), -1)
 
             dt = time.time() - self.prev_time
@@ -698,12 +806,17 @@ class DriverDashboardHorizon(Node):
 
             cv2.putText(out_img, f"FPS: {self.fps:.1f}", (20, 40),
                         cv2.FONT_HERSHEY_DUPLEX, 0.8, (200, 200, 200), 1)
-            cv2.putText(out_img, "LIDAR OFF (CAM MODE)", (self.output_w // 2 - 150, 40),
-                        cv2.FONT_HERSHEY_DUPLEX, 0.9, (150, 150, 150), 1)
+
+            if up["use_lidar"]:
+                cv2.putText(out_img, "LIDAR ON", (self.output_w // 2 - 80, 40),
+                            cv2.FONT_HERSHEY_DUPLEX, 0.9, (120, 220, 255), 1)
+            else:
+                cv2.putText(out_img, "LIDAR OFF (CAM MODE)", (self.output_w // 2 - 150, 40),
+                            cv2.FONT_HERSHEY_DUPLEX, 0.9, (150, 150, 150), 1)
+
             cv2.putText(out_img, "Click lane to auto-pick color", (self.output_w - 380, 40),
                         cv2.FONT_HERSHEY_DUPLEX, 0.7, (0, 255, 255), 1)
 
-            # ---- UI box ----
             ui_w, ui_h = 480, 360
             ui_x = self.output_w - ui_w - 20
             ui_y = 60
@@ -749,7 +862,8 @@ class DriverDashboardHorizon(Node):
                             cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 2)
                 cv2.putText(out_img, f"Learned Width : {float(self.learned_lane_width):.1f} px", (ui_x + 15, ui_y + 230),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.7, (200, 200, 200), 1)
-                cv2.putText(out_img, f"Gate(da={self.gate_da:.4f}, db={self.gate_db:.1f}, dc={self.gate_dc:.0f})  Inlier<{self.inlier_residual_px:.0f}px",
+                cv2.putText(out_img,
+                            f"Gate(da={self.gate_da:.4f}, db={self.gate_db:.1f}, dc={self.gate_dc:.0f})  Inlier<{self.inlier_residual_px:.0f}px",
                             (ui_x + 15, ui_y + 255), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (200, 200, 200), 1)
 
                 steer_advice = "Straight"
@@ -761,7 +875,6 @@ class DriverDashboardHorizon(Node):
                 cv2.putText(out_img, f"Action: {steer_advice}", (ui_x + 15, ui_y + 310),
                             cv2.FONT_HERSHEY_SIMPLEX, 1.0, (200, 100, 255), 3)
 
-            # ---- original guide ----
             original_display = processed_raw.copy()
             src_pts_int = np.int32(src_pts).reshape((-1, 1, 2))
             cv2.polylines(original_display, [src_pts_int], True, (0, 255, 0), 2)
@@ -769,37 +882,56 @@ class DriverDashboardHorizon(Node):
             cv2.imshow(self.win_original, original_display)
             cv2.imshow(self.win_dashboard, out_img)
 
-            key = cv2.waitKey(1) & 0xFF
-            if key == ord('q'):
+            k = cv2.waitKey(1) & 0xFF
+            if k == 27 or k == ord('q'):
                 self.is_running = False
-                break
+
+        try:
+            cv2.destroyAllWindows()
+        except cv2.error:
+            pass
+
+    def shutdown(self):
+        self.is_running = False
 
 
-def main(args=None):
-    rclpy.init(args=args)
+def main():
+    rclpy.init()
     node = DriverDashboardHorizon()
-    executor = MultiThreadedExecutor()
+    executor = MultiThreadedExecutor(num_threads=2)
     executor.add_node(node)
 
-    ros_thread = threading.Thread(target=executor.spin, daemon=True)
-    ros_thread.start()
+    spin_ok = True
+
+    def _spin():
+        nonlocal spin_ok
+        try:
+            executor.spin()
+        except Exception:
+            spin_ok = False
+
+    spin_thread = threading.Thread(target=_spin, daemon=True)
+    spin_thread.start()
 
     try:
         node.run_gui_loop()
     except KeyboardInterrupt:
         pass
     finally:
-        node.is_running = False
-        cv2.destroyAllWindows()
-        if rclpy.ok():
+        node.shutdown()
+        try:
             executor.shutdown()
+        except Exception:
+            pass
+        try:
             node.destroy_node()
-            try:
-                rclpy.shutdown()
-            except Exception:
-                pass
-        ros_thread.join(timeout=1.0)
+        except Exception:
+            pass
+        try:
+            rclpy.shutdown()
+        except Exception:
+            pass
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
