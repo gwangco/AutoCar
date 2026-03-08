@@ -37,11 +37,11 @@ class DriverDashboardHorizon(Node):
         super().__init__('driver_dashboard_horizon')
 
         # ────────────── 실제 경기 규정 치수 (mm 단위) ──────────────
-        self.REAL_LANE_WIDTH_MM    = 450.0          # 1차로 전체 폭 (경계 포함)
-        self.REAL_BOUNDARY_WIDTH   = 50.0           # 노란 경계선 한쪽
-        self.REAL_TOTAL_WIDTH_MM   = 1350.0         # 3차로 전체 폭 기준 (가장 안전)
-        self.BEV_WIDTH_PX          = 1280           # self.output_w
-        self.BEV_HEIGHT_PX         = 720            # self.output_h
+        self.REAL_LANE_WIDTH_MM    = 450.0          
+        self.REAL_BOUNDARY_WIDTH   = 50.0           
+        self.REAL_TOTAL_WIDTH_MM   = 1350.0         
+        self.BEV_WIDTH_PX          = 1280           
+        self.BEV_HEIGHT_PX         = 720            
 
         self.PX_PER_MM = self.BEV_WIDTH_PX / self.REAL_TOTAL_WIDTH_MM
         self.MM_PER_PX = 1.0 / self.PX_PER_MM
@@ -86,8 +86,8 @@ class DriverDashboardHorizon(Node):
         self.latest_compressed_data = None
         self.new_frame_available = False
 
-        self.M = None
-        self.Minv = None
+        self.M = np.eye(3, dtype=np.float32)
+        self.Minv = np.eye(3, dtype=np.float32)
         self.prev_bev_params = None
 
         self.fps = 0.0
@@ -130,6 +130,7 @@ class DriverDashboardHorizon(Node):
         self.win_set_cam = "Set 1: Camera & BEV"
         self.win_set_lidar = "Set 2B: Lidar"
         self.win_info = "Status & Steering Info"
+        self.win_mask = "Color Filter Mask (Debug)" # [추가된 부분]
 
         cv2.namedWindow(self.win_dashboard, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_dashboard, 1280, 720)
@@ -143,6 +144,10 @@ class DriverDashboardHorizon(Node):
         cv2.resizeWindow(self.win_set_lidar, 450, 260)
         cv2.namedWindow(self.win_info, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_info, 520, 480)
+        
+        # [추가된 부분] 디버그 마스크 창 사이즈 설정
+        cv2.namedWindow(self.win_mask, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(self.win_mask, 640, 360) 
 
         self.clicked_point = None
         cv2.setMouseCallback(self.win_dashboard, self.mouse_callback_event)
@@ -168,7 +173,7 @@ class DriverDashboardHorizon(Node):
         cv2.createTrackbar("Lane Light Max", w_tuning, 255, 255, lambda x: None)
 
         cv2.createTrackbar("Sliding Windows", w_tuning, 13, 20, lambda x: None)
-        cv2.createTrackbar("Window Margin", w_tuning, 280, 300, lambda x: None)
+        cv2.createTrackbar("Window Margin", w_tuning, 250, 400, lambda x: None) 
         cv2.createTrackbar("Lane Width Init", w_tuning, 650, 1200, lambda x: None)
         cv2.createTrackbar("Split Y (Near/Far)", w_tuning, 480, 720, lambda x: None)
         cv2.createTrackbar("Max Fit Dist Y", w_tuning, 426, 720, lambda x: None)
@@ -273,11 +278,15 @@ class DriverDashboardHorizon(Node):
         x = np.asarray(x, dtype=np.float64)
         if y.size < deg + 1:
             return None, True
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always", np.RankWarning)
-            p = np.polyfit(y, x, deg)
-            warned = any(issubclass(wi.category, np.RankWarning) for wi in w)
-        return p, warned
+        
+        try:
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always", np.RankWarning)
+                p = np.polyfit(y, x, deg)
+                warned = any(issubclass(wi.category, np.RankWarning) for wi in w)
+            return p, warned
+        except Exception:
+            return None, True
 
     def filter_mask_by_connected_components(self, mask_u8, fit_limit_y, split_y):
         if mask_u8 is None: return mask_u8
@@ -418,6 +427,12 @@ class DriverDashboardHorizon(Node):
             else:
                 processed_raw = raw
 
+            if up["y_top"] >= up["y_btm"]:
+                up["y_top"] = max(0, up["y_btm"] - 5)
+
+            up["w_top"] = max(10, up["w_top"])
+            up["w_btm"] = max(10, up["w_btm"])
+
             cx_bev = w // 2
             shifted_cx_px = cx_bev + up["cx_offset"]
 
@@ -432,13 +447,23 @@ class DriverDashboardHorizon(Node):
             ])
 
             if (up["w_top"], up["w_btm"], up["y_top"], up["y_btm"], up["cx_offset"]) != self.prev_bev_params:
-                self.M = cv2.getPerspectiveTransform(src_pts, self.dst_pts)
-                self.Minv = cv2.getPerspectiveTransform(self.dst_pts, src_pts)
-                self.prev_bev_params = (up["w_top"], up["w_btm"], up["y_top"], up["y_btm"], up["cx_offset"])
+                try:
+                    self.M = cv2.getPerspectiveTransform(src_pts, self.dst_pts)
+                    self.Minv = cv2.getPerspectiveTransform(self.dst_pts, src_pts)
+                    self.prev_bev_params = (up["w_top"], up["w_btm"], up["y_top"], up["y_btm"], up["cx_offset"])
+                except cv2.error:
+                    pass 
 
-            final_view = cv2.warpPerspective(processed_raw, self.M, (self.output_w, self.output_h))
+            if self.M is not None and np.all(np.isfinite(self.M)):
+                final_view = cv2.warpPerspective(processed_raw, self.M, (self.output_w, self.output_h))
+            else:
+                final_view = processed_raw.copy()
 
-            cut_y = int(up["cut_y"])
+            cut_y = min(int(up["cut_y"]), self.output_h - 20)
+            fit_limit_y = int(max(up["fit_limit_y"], cut_y))
+            fit_limit_y = min(fit_limit_y, self.output_h - 15)
+            split_y = int(max(fit_limit_y + 5, min(up["split_y"], self.output_h - 5)))
+
             if cut_y > 0:
                 cv2.rectangle(final_view, (0, 0), (self.output_w, cut_y), (0, 0, 0), -1)
 
@@ -460,11 +485,12 @@ class DriverDashboardHorizon(Node):
                     cv2.setTrackbarPos("Lane Light Min", w_tuning, max(0, p_v - margin_v))
                     cv2.setTrackbarPos("Lane Light Max", w_tuning, min(255, p_v + margin_v))
 
-            fit_limit_y = int(max(up["fit_limit_y"], cut_y))
-            split_y = int(max(fit_limit_y + 80, min(up["split_y"], self.output_h - 50)))
-
             hsv = cv2.cvtColor(final_view, cv2.COLOR_BGR2HSV)
             binary_mask = cv2.inRange(hsv, up["hsv_lower"], up["hsv_upper"])
+            
+            # [추가된 부분] 노이즈 제어나 크기 필터링이 들어가기 직전, 순수 HSV 픽셀만 통과된 컬러 이미지 생성
+            color_extracted = cv2.bitwise_and(final_view, final_view, mask=binary_mask)
+
             kernel = np.ones((5, 5), np.uint8)
             binary_mask = cv2.morphologyEx(binary_mask, cv2.MORPH_OPEN, kernel)
             binary_mask = cv2.morphologyEx(binary_mask, cv2.MORPH_CLOSE, kernel)
@@ -484,98 +510,135 @@ class DriverDashboardHorizon(Node):
             status_far = "NONE"
             y0_near = y1_near = y0_far = y1_far = None
 
+            max_allowed_margin = max(base_margin, 100)
+
             # =========================================================
-            # 🚀 새로운 자동 차선 추종 로직 (Direct Follow - Mode 3)
+            # 🚀 자동 차선 추종 로직 (Direct Follow - Mode 3) : 타겟 락온 추가
             # =========================================================
             if up["track_mode"] == 3:
-                scan_start = int(self.output_h * 0.4)
-                histogram = np.sum(binary_warped[scan_start:, :], axis=0).astype(np.float32)
-                
-                # 노이즈 방지를 위해 히스토그램을 부드럽게 깎아줍니다
-                hist_2d = histogram.reshape(1, -1)
-                smoothed_hist = cv2.GaussianBlur(hist_2d, (31, 1), 0).flatten()
-                
-                threshold = np.max(smoothed_hist) * 0.15
-                peaks = []
-                
-                # 피크(차선들의 X좌표) 찾기
-                for i in range(1, len(smoothed_hist) - 1):
-                    if smoothed_hist[i] > threshold and smoothed_hist[i] >= smoothed_hist[i-1] and smoothed_hist[i] >= smoothed_hist[i+1]:
-                        peaks.append(i)
-                
-                # 가까운 피크들을 하나로 합치기 (중복 검출 방지)
-                filtered_peaks = []
-                min_dist = 150 
-                for p in peaks:
-                    if not filtered_peaks:
-                        filtered_peaks.append(p)
-                    else:
-                        if p - filtered_peaks[-1] < min_dist:
-                            if smoothed_hist[p] > smoothed_hist[filtered_peaks[-1]]:
-                                filtered_peaks[-1] = p
-                        else:
-                            filtered_peaks.append(p)
-                
                 center_lane_inds_list = []
+                use_sliding_window = True
                 
-                if len(filtered_peaks) > 0:
-                    # ✅ 핵심 로직: 감지된 모든 차선 중 "현재 내 차체 중앙"과 가장 가까운 선을 선택합니다!
-                    # 차선을 바꾸면 바꾼 차선이 내 중심에 가장 가까워지므로 자동으로 타겟이 바뀝니다.
-                    mid_x = self.output_w / 2.0
-                    best_x_base = min(filtered_peaks, key=lambda x: abs(x - mid_x))
+                # 1. 🎯 타겟 락온 (Target Lock-On) 모드
+                if self.best_center_near is not None:
+                    raw_prev_fit = np.copy(self.best_center_near)
+                    raw_prev_fit[2] -= float(up["center_offset"])
                     
-                    current_x = float(best_x_base)
-                    nwindows = int(up["nwindows"])
-                    window_height = int((self.output_h - fit_limit_y) // max(1, nwindows))
-                    dx = 0.0
-                    prev_x = current_x
+                    expected_x = self.eval_poly(raw_prev_fit, nonzeroy)
                     
-                    # 단일 차선 슬라이딩 윈도우
-                    for window in range(nwindows):
-                        win_y_low = self.output_h - (window + 1) * window_height
-                        win_y_high = self.output_h - window * window_height
-                        dynamic_margin = int(base_margin + abs(dx) * 1.5)
-                        win_x_low = int(current_x - dynamic_margin)
-                        win_x_high = int(current_x + dynamic_margin)
+                    curve_factor = abs(raw_prev_fit[0])
+                    dynamic_lock_margin = int(base_margin + (curve_factor * 20000.0))
+                    lock_margin = min(dynamic_lock_margin, max_allowed_margin + 50) 
+                    
+                    good_inds = ((nonzerox >= expected_x - lock_margin) & 
+                                 (nonzerox <= expected_x + lock_margin)).nonzero()[0]
+                    
+                    if len(good_inds) > minpix * 2: 
+                        center_lane_inds = good_inds
+                        use_sliding_window = False 
+                        status_near = "TARGET LOCKED"
+                        status_far = "TARGET LOCKED"
                         
-                        cv2.rectangle(out_img, (win_x_low, win_y_low), (win_x_high, win_y_high), (0, 255, 255), 2)
-                        
-                        good_inds = ((nonzeroy >= win_y_low) & (nonzeroy < win_y_high) &
-                                     (nonzerox >= win_x_low) & (nonzerox < win_x_high)).nonzero()[0]
-                        
-                        center_lane_inds_list.append(good_inds)
-                        
-                        if len(good_inds) > minpix:
-                            new_x = float(np.mean(nonzerox[good_inds]))
-                            dx = new_x - prev_x
-                            current_x = new_x
-                            prev_x = new_x
-                        else:
-                            current_x += dx
+                        num_shade_pts = int(self.output_h - fit_limit_y)
+                        if num_shade_pts > 2:
+                            ploty_shade = np.linspace(fit_limit_y, self.output_h - 1, num_shade_pts)
+                            fitx_shade = self.eval_poly(raw_prev_fit, ploty_shade)
+                            window_img = np.zeros_like(out_img)
+                            left_line = np.array([np.transpose(np.vstack([fitx_shade - lock_margin, ploty_shade]))])
+                            right_line = np.array([np.flipud(np.transpose(np.vstack([fitx_shade + lock_margin, ploty_shade])))])
                             
-                    center_lane_inds = np.concatenate(center_lane_inds_list) if len(center_lane_inds_list) > 0 else np.array([], dtype=np.int64)
+                            pts = np.int32(np.hstack((left_line, right_line)))
+                            cv2.fillPoly(window_img, [pts[0]], (0, 70, 0)) 
+                            out_img = cv2.addWeighted(out_img, 1, window_img, 0.4, 0)
+
+                # 2. 🔍 탐색(Searching) 모드 - 락온 실패 혹은 차선 변경 시
+                if use_sliding_window:
+                    status_near = "SEARCHING (FULL)"
+                    status_far = "SEARCHING (FULL)"
+                    scan_start = int(self.output_h * 0.4)
+                    histogram = np.sum(binary_warped[scan_start:, :], axis=0).astype(np.float32)
                     
-                    if len(center_lane_inds) > 0:
-                        cx_pts = nonzerox[center_lane_inds]
-                        cy_pts = nonzeroy[center_lane_inds]
+                    hist_2d = histogram.reshape(1, -1)
+                    smoothed_hist = cv2.GaussianBlur(hist_2d, (31, 1), 0).flatten()
+                    
+                    threshold = np.max(smoothed_hist) * 0.15
+                    peaks = []
+                    
+                    for i in range(1, len(smoothed_hist) - 1):
+                        if smoothed_hist[i] > threshold and smoothed_hist[i] >= smoothed_hist[i-1] and smoothed_hist[i] >= smoothed_hist[i+1]:
+                            peaks.append(i)
+                    
+                    filtered_peaks = []
+                    min_dist = 150 
+                    for p in peaks:
+                        if not filtered_peaks:
+                            filtered_peaks.append(p)
+                        else:
+                            if p - filtered_peaks[-1] < min_dist:
+                                if smoothed_hist[p] > smoothed_hist[filtered_peaks[-1]]:
+                                    filtered_peaks[-1] = p
+                            else:
+                                filtered_peaks.append(p)
+                    
+                    if len(filtered_peaks) > 0:
+                        mid_x = self.output_w / 2.0
+                        best_x_base = min(filtered_peaks, key=lambda x: abs(x - mid_x))
                         
-                        out_img[cy_pts, cx_pts] = [0, 255, 255] # 인식된 차선 노란색 표시
+                        current_x = float(best_x_base)
+                        nwindows = int(up["nwindows"])
+                        window_height = int((self.output_h - fit_limit_y) // max(1, nwindows))
+                        dx = 0.0
+                        prev_x = current_x
                         
-                        mask_near = cy_pts >= split_y
-                        mask_far = (cy_pts < split_y) & (cy_pts >= fit_limit_y)
-                        
-                        valid_center_near, center_fit_near_raw = self.check_valid_lane(mask_near, cy_pts, cx_pts, min_pts=40, min_y_spread=30, max_curve=0.25)
-                        valid_center_far, center_fit_far_raw = self.check_valid_lane(mask_far, cy_pts, cx_pts, min_pts=50, min_y_spread=40, max_curve=0.25)
-                        
-                        if valid_center_near:
-                            center_fit_near = center_fit_near_raw
-                            status_near = "AUTO TARGET (NEAR)"
-                            y0_near, y1_near = float(split_y), float(self.output_h - 1)
-                        
-                        if valid_center_far:
-                            center_fit_far = center_fit_far_raw
-                            status_far = "AUTO TARGET (FAR)"
-                            y0_far, y1_far = float(fit_limit_y), float(split_y - 1)
+                        for window in range(nwindows):
+                            win_y_low = self.output_h - (window + 1) * window_height
+                            win_y_high = self.output_h - window * window_height
+                            
+                            dynamic_margin = min(int(base_margin + abs(dx) * 1.0), max_allowed_margin)
+                            win_x_low = int(current_x - dynamic_margin)
+                            win_x_high = int(current_x + dynamic_margin)
+                            
+                            cv2.rectangle(out_img, (win_x_low, win_y_low), (win_x_high, win_y_high), (0, 255, 255), 2)
+                            
+                            good_inds = ((nonzeroy >= win_y_low) & (nonzeroy < win_y_high) &
+                                         (nonzerox >= win_x_low) & (nonzerox < win_x_high)).nonzero()[0]
+                            
+                            center_lane_inds_list.append(good_inds)
+                            
+                            if len(good_inds) > minpix:
+                                new_x = float(np.median(nonzerox[good_inds]))
+                                raw_dx = new_x - prev_x
+                                dx = np.clip(raw_dx, -80.0, 80.0)
+                                current_x = prev_x + dx
+                                prev_x = current_x
+                            else:
+                                current_x += dx
+                                
+                        center_lane_inds = np.concatenate(center_lane_inds_list) if len(center_lane_inds_list) > 0 else np.array([], dtype=np.int64)
+                
+                if 'center_lane_inds' in locals() and len(center_lane_inds) > 0:
+                    cx_pts = nonzerox[center_lane_inds]
+                    cy_pts = nonzeroy[center_lane_inds]
+                    
+                    out_img[cy_pts, cx_pts] = [0, 255, 255] 
+                    
+                    mask_near = cy_pts >= split_y
+                    mask_far = (cy_pts < split_y) & (cy_pts >= fit_limit_y)
+                    
+                    valid_center_near, center_fit_near_raw = self.check_valid_lane(mask_near, cy_pts, cx_pts, min_pts=40, min_y_spread=30, max_curve=0.25)
+                    valid_center_far, center_fit_far_raw = self.check_valid_lane(mask_far, cy_pts, cx_pts, min_pts=50, min_y_spread=40, max_curve=0.25)
+                    
+                    if valid_center_near:
+                        center_fit_near = center_fit_near_raw
+                        y0_near, y1_near = float(split_y), float(self.output_h - 1)
+                    else:
+                        status_near = "LOST"
+                    
+                    if valid_center_far:
+                        center_fit_far = center_fit_far_raw
+                        y0_far, y1_far = float(fit_limit_y), float(split_y - 1)
+                    else:
+                        status_far = "LOST"
 
             # =========================================================
             # 기존 좌/우 강제 분리 로직 (Mode 0, 1, 2)
@@ -603,8 +666,10 @@ class DriverDashboardHorizon(Node):
                 for window in range(nwindows):
                     win_y_low = self.output_h - (window + 1) * window_height
                     win_y_high = self.output_h - window * window_height
-                    dynamic_margin_l = int(base_margin + abs(left_dx) * 1.5)
-                    dynamic_margin_r = int(base_margin + abs(right_dx) * 1.5)
+                    
+                    dynamic_margin_l = min(int(base_margin + abs(left_dx) * 1.0), max_allowed_margin)
+                    dynamic_margin_r = min(int(base_margin + abs(right_dx) * 1.0), max_allowed_margin)
+                    
                     win_xleft_low = int(leftx_current - dynamic_margin_l)
                     win_xleft_high = int(leftx_current + dynamic_margin_l)
                     win_xright_low = int(rightx_current - dynamic_margin_r)
@@ -628,18 +693,20 @@ class DriverDashboardHorizon(Node):
                     found_r = len(good_right_inds) > minpix
 
                     if found_l:
-                        new_lx = float(np.mean(nonzerox[good_left_inds]))
-                        left_dx = new_lx - prev_leftx
-                        leftx_current = new_lx
-                        prev_leftx = new_lx
+                        new_lx = float(np.median(nonzerox[good_left_inds]))
+                        raw_dx_l = new_lx - prev_leftx
+                        left_dx = np.clip(raw_dx_l, -80.0, 80.0)
+                        leftx_current = prev_leftx + left_dx
+                        prev_leftx = leftx_current
                     else:
                         leftx_current += left_dx
 
                     if found_r:
-                        new_rx = float(np.mean(nonzerox[good_right_inds]))
-                        right_dx = new_rx - prev_rightx
-                        rightx_current = new_rx
-                        prev_rightx = new_rx
+                        new_rx = float(np.median(nonzerox[good_right_inds]))
+                        raw_dx_r = new_rx - prev_rightx
+                        right_dx = np.clip(raw_dx_r, -80.0, 80.0)
+                        rightx_current = prev_rightx + right_dx
+                        prev_rightx = rightx_current
                     else:
                         rightx_current += right_dx
 
@@ -728,7 +795,6 @@ class DriverDashboardHorizon(Node):
             # =========================================================
             # 공통 오프셋 적용 및 스티어링 제어
             # =========================================================
-            # 사용자 Center Offset 적용 (기구적 오차 미세 보정용)
             user_offset_px = float(up["center_offset"])
             user_offset_mm = user_offset_px * self.MM_PER_PX
             
@@ -806,7 +872,7 @@ class DriverDashboardHorizon(Node):
             ui_img = np.zeros((ui_h, ui_w, 3), dtype=np.uint8)
             ui_img[:] = (30, 30, 30)
 
-            mode_texts = ["Auto (Both)", "Left Only (Force)", "Right Only (Force)", "Auto Target (Center)"]
+            mode_texts = ["Auto (Both)", "Left Only (Force)", "Right Only (Force)", "Auto Target (Lock-On)"]
             current_mode_text = mode_texts[up["track_mode"]]
             cv2.putText(ui_img, f"Target Mode: {current_mode_text}", (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
             cv2.putText(ui_img, f"Center Offset: {user_offset_mm:+.1f} mm", (15, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (200, 200, 200), 2)
@@ -843,6 +909,9 @@ class DriverDashboardHorizon(Node):
 
             cv2.imshow(self.win_original, original_display)
             cv2.imshow(self.win_dashboard, out_img)
+            
+            # [추가된 부분] 색상 필터링 결과 창 띄우기
+            cv2.imshow(self.win_mask, color_extracted)
 
             k = cv2.waitKey(1) & 0xFF
             if k == 27 or k == ord('q'):
