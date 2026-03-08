@@ -924,6 +924,10 @@ class DriverDashboardHorizon(Node):
             steer_angle = 0.0
             y_eval = float(split_y)
             crosstrack_error_mm = 0.0
+            
+            # [신규 추가] 차선 좌/우 상태 및 주행 안정성 변수
+            lane_side_status = "UNKNOWN"
+            tracking_status = "LOST LANE"
 
             if fit_to_use is not None:
                 raw_curve = abs(fit_to_use[0])
@@ -935,6 +939,21 @@ class DriverDashboardHorizon(Node):
                 center_x_mm = (center_x_px - self.output_w / 2.0) * self.MM_PER_PX
                 vehicle_center_mm = 0.0
                 crosstrack_error_mm = center_x_mm - vehicle_center_mm
+                
+                # --- [신규 구현 1] 절대적 위치 기반 차선 좌/우 판단 ---
+                base_x_px = self.eval_poly(fit_to_use, self.output_h - 1)
+                if base_x_px < (self.output_w / 2.0):
+                    lane_side_status = "LEFT LANE"
+                else:
+                    lane_side_status = "RIGHT LANE"
+
+                # --- [신규 구현 2] 주행 안정성(Tracking) 판단 ---
+                if abs(crosstrack_error_mm) <= 150.0:
+                    tracking_status = "GOOD (Stable)"
+                elif abs(crosstrack_error_mm) <= 300.0:
+                    tracking_status = "WARNING (Slight drift)"
+                else:
+                    tracking_status = "POOR (Unstable)"
 
                 tangent_slope = 2 * fit_to_use[0] * y_eval + fit_to_use[1]
                 heading_error_deg = np.degrees(np.arctan(-tangent_slope))
@@ -987,11 +1006,23 @@ class DriverDashboardHorizon(Node):
             else:
                 cv2.putText(ui_img, "[FAR] Lost Line!", (15, 250), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0,0,255), 2)
 
-            start_y = 360
-            cv2.putText(ui_img, f"STEER (KF) : {steer_angle:+6.2f} deg", (15, start_y), cv2.FONT_HERSHEY_DUPLEX, 0.85, (0,255,255), 3)
-            cv2.putText(ui_img, f"Lookahead Y : {int(y_eval)} px", (15, start_y+35), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (200,200,255), 1)
-            cv2.putText(ui_img, f"Cross Err : {crosstrack_error_mm:+7.1f} mm", (15, start_y+65), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0,220,255), 1)
-            cv2.putText(ui_img, f"Lane Width: {self.learned_lane_width_mm:.1f} mm", (15, start_y+100), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (100,255,255), 1)
+            # [UI 출력 수정] 간격을 살짝 위로 올려서 텍스트가 잘리지 않도록 조정
+            start_y = 340
+            cv2.putText(ui_img, f"STEER (KF) : {steer_angle:+6.2f} deg", (15, start_y), cv2.FONT_HERSHEY_DUPLEX, 0.8, (0,255,255), 2)
+            cv2.putText(ui_img, f"Lookahead Y : {int(y_eval)} px", (15, start_y+25), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (200,200,255), 1)
+            cv2.putText(ui_img, f"Cross Err : {crosstrack_error_mm:+7.1f} mm", (15, start_y+50), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0,220,255), 1)
+            cv2.putText(ui_img, f"Lane Width: {self.learned_lane_width_mm:.1f} mm", (15, start_y+75), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (100,255,255), 1)
+
+            # [신규] 좌/우 차선 판단 결과 및 주행 안정성 UI 출력
+            cv2.putText(ui_img, f"Detected Side: {lane_side_status}", (15, start_y+105), cv2.FONT_HERSHEY_DUPLEX, 0.7, (255, 150, 200), 2)
+
+            tracking_color = (0, 255, 0)
+            if "WARNING" in tracking_status:
+                tracking_color = (0, 255, 255)
+            elif "POOR" in tracking_status or "LOST" in tracking_status:
+                tracking_color = (0, 0, 255)
+
+            cv2.putText(ui_img, f"Tracking: {tracking_status}", (15, start_y+135), cv2.FONT_HERSHEY_DUPLEX, 0.7, tracking_color, 2)
 
             cv2.imshow(self.win_info, ui_img)
             
