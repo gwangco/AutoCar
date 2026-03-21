@@ -117,7 +117,8 @@ void setup() {
 
   allocator = rcl_get_default_allocator();
   rclc_support_init(&support, 0, NULL, &allocator);
-  rclc_node_init_default(&node, "pico_car_node", "", &support);
+  // 🔥 노드 이름 변경
+  rclc_node_init_default(&node, "pico_car_node1", "", &support);
 
   // 발행 메시지 메모리 할당: [속도, 위치, PWM, 젯슨ADC, 모터ADC]
   msg_status.data.capacity = 5;
@@ -129,8 +130,9 @@ void setup() {
   msg_sub.data.size = 2;
   msg_sub.data.data = (int32_t*)malloc(2 * sizeof(int32_t));
 
-  rclc_publisher_init_default(&pub_status, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "vehicle_status");
-  rclc_subscription_init_default(&sub_cmd, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "vehicle_cmd");
+  // 🔥 토픽 이름 변경
+  rclc_publisher_init_default(&pub_status, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "vehicle_status1");
+  rclc_subscription_init_default(&sub_cmd, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "vehicle_cmd1");
 
   rclc_executor_init(&executor, &support.context, 1, &allocator);
   rclc_executor_add_subscription(&executor, &sub_cmd, &msg_sub, &cmd_cb, ON_NEW_DATA);
