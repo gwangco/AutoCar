@@ -7,9 +7,9 @@ import os
 
 class CarDashboard(Node):
     def __init__(self):
-        super().__init__('car_dashboard')
-        self.pub = self.create_publisher(Int32MultiArray, 'vehicle_cmd', 10)
-        self.create_subscription(Int32MultiArray, 'vehicle_status', self.status_cb, 10)
+        super().__init__('car_dashboard1') # 🔥 노드 이름 변경
+        self.pub = self.create_publisher(Int32MultiArray, 'vehicle_cmd1', 10) # 🔥 토픽 이름 변경
+        self.create_subscription(Int32MultiArray, 'vehicle_status1', self.status_cb, 10) # 🔥 토픽 이름 변경
 
         # 상태 변수
         self.target_v, self.actual_v, self.pwm, self.pos = 0, 0, 0, 0
@@ -61,7 +61,7 @@ def main():
     rclpy.init()
     node = CarDashboard()
     os.system('clear')
-    print("=== RC Car Multi-Array Dashboard ===")
+    print("=== RC Car 1 Multi-Array Dashboard ===")
     print("-" * 40)
     print("\n" * 8)
     threading.Thread(target=node.input_loop, daemon=True).start()
