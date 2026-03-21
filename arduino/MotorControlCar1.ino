@@ -27,7 +27,7 @@ extern "C" {
 #define PIN_MOTOR_PWM  13  // PWM 속도 (10bit)
 #define PIN_MOTOR_DIR2 14  // 방향 제어 2
 #define PIN_SERVO      15  // 서보 모터
-#define PIN_BAT_JET    29  // 젯슨 전압 측정 (ADC)
+#define PIN_BAT_JET    29                                                  // 젯슨 전압 측정 (ADC)
 #define PIN_BAT_MOT    28  // 모터 전압 측정 (ADC)
 
 // 제어 변수 (Core 간 공유)
@@ -36,9 +36,9 @@ volatile int cur_v = 0, cur_pwm = 0;
 volatile long cur_pos = 0;
 volatile int v_bat_j = 0, v_bat_m = 0;
 
-// PD 파라미터 (적분 Ki 제거, 미분 Kd 유지)
-float Ks = 70.0, Kv = 0.0425, Kp = 0.035, Kd = 0.1;
-float prev_err = 0;
+// PID 파라미터 (대회용으로 튜닝 필요)
+float Ks = 70.0, Kv = 0.0425, Kp = 0.035, Ki = 0.0003, Kd = 0.1;
+float err_int = 0, prev_err = 0;
 
 RPI_PICO_Timer ITimer0(0);
 PicoEncoder encs[4];
@@ -68,7 +68,7 @@ void write_motor_pwm(int pwm) {
   }
 }
 
-// 🔥 Core 1: PD 제어 및 엔코더 업데이트 (400Hz)
+// 🔥 Core 1: PID 제어 및 엔코더 업데이트 (400Hz)
 bool TimerHandler0(struct repeating_timer *t) {
   static int e_idx = 0;
   encs[e_idx].update();
@@ -76,14 +76,10 @@ bool TimerHandler0(struct repeating_timer *t) {
   cur_pos = (encs[e_idx].position >> 4);
   if (++e_idx > 3) e_idx = 0;
 
-  // 1. 입력된 목표값(-1023 ~ 1023)을 실제 엔코더 속도 스케일(-23000 ~ 23000)로 매핑
-  long mapped_target_v = map(target_v, -1023, 1023, -23000, 23000);
-
-  float err = (float)mapped_target_v - cur_v;
-  float ff = ((mapped_target_v > 0) ? 1 : (mapped_target_v < 0 ? -1 : 0)) * Ks + (mapped_target_v * Kv);
-  
-  // 2. 적분항(Ki * err_int) 제거, 비례(P)와 미분(D)만 사용하여 PWM 계산
-  cur_pwm = (int)(ff + (Kp * err) + (Kd * (err - prev_err)));
+  float err = (float)target_v - cur_v;
+  float ff = ((target_v > 0) ? 1 : (target_v < 0 ? -1 : 0)) * Ks + (target_v * Kv);
+  err_int = constrain(err_int + err, -1000, 1000);
+  cur_pwm = (int)(ff + (Kp * err) + (Ki * err_int) + (Kd * (err - prev_err)));
   prev_err = err;
 
   write_motor_pwm(cur_pwm);
@@ -94,8 +90,7 @@ bool TimerHandler0(struct repeating_timer *t) {
 void cmd_cb(const void * msqin) {
   const std_msgs__msg__Int32MultiArray * msg = (const std_msgs__msg__Int32MultiArray *)msqin;
   if (msg->data.size >= 2) {
-    // 수신되는 값은 -1023 ~ 1023 범위
-    target_v = constrain(msg->data.data[0], -1023, 1023);
+    target_v = msg->data.data[0];
     target_servo = constrain(msg->data.data[1], 0, 180);
     steering_servo.write(target_servo);
   }
@@ -129,8 +124,9 @@ void setup() {
   msg_sub.data.size = 2;
   msg_sub.data.data = (int32_t*)malloc(2 * sizeof(int32_t));
 
-  rclc_publisher_init_default(&pub_status, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "vehicle_status");
-  rclc_subscription_init_default(&sub_cmd, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "vehicle_cmd");
+  // 토픽 이름에 1 추가 완료
+  rclc_publisher_init_default(&pub_status, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "vehicle_status1");
+  rclc_subscription_init_default(&sub_cmd, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "vehicle_cmd1");
 
   rclc_executor_init(&executor, &support.context, 1, &allocator);
   rclc_executor_add_subscription(&executor, &sub_cmd, &msg_sub, &cmd_cb, ON_NEW_DATA);
