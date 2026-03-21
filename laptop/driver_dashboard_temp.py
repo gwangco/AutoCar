@@ -1215,7 +1215,10 @@ class DriverDashboardHorizon(Node):
                 beta_adaptive = beta_gain * (0.2 + 0.8 * curve_ratio)
                 # 직선: beta × 0.2  →  커브: beta × 1.0
 
-                raw_angle = 90.0 + servo_trim + (C_err * alpha_gain) + (heading_error_deg * beta_adaptive)
+                # servo_gain: 조향 편차 전체를 스케일 (1.0 = 기본, 2.0 = 두 배 민감)
+                servo_gain = up.get("servo_gain", 1.0)
+                deviation  = (C_err * alpha_gain) + (heading_error_deg * beta_adaptive)
+                raw_angle  = 90.0 + servo_trim + deviation * servo_gain
                 servo_angle = int(np.clip(round(raw_angle), 0, 180))
 
             # ────────────── 아두이노로 명령 발행 ──────────────
@@ -1234,6 +1237,15 @@ class DriverDashboardHorizon(Node):
                 effective_speed = base_speed   # 램프 완료 후 고정 속도
             else:
                 effective_speed = 0            # S 키 누르기 전 → 정지
+
+            # ── 커브 속도 감소 적용 ──
+            # curve_speed_drop: 최대 속도 감소 비율 (0.0=감소없음, 0.65=커브 정점에서 65% 감소)
+            # effective_speed × (1 - curve_ratio × curve_speed_drop)
+            if effective_speed > 0 and fit_to_use is not None:
+                curve_speed_drop = up.get("curve_speed_drop", 0.0)
+                _A_spd  = abs(float(fit_to_use[0]))
+                _cr_spd = min(1.0, _A_spd * 5000.0)   # 0(직선)~1(커브)
+                effective_speed = max(0, int(effective_speed * (1.0 - _cr_spd * curve_speed_drop)))
 
             # ── 서보 활성화 조건 ──
             servo_active = self._driving or self._start_mode
