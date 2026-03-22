@@ -1104,7 +1104,7 @@ class DriverDashboardHorizon(Node):
                 beta_gain  = up.get("beta_gain",  0.5)
                 servo_trim = up.get("servo_trim",  0)
 
-                raw_angle = 90.0 + servo_trim + (C_err * alpha_gain) + (heading_error_deg * beta_gain)
+                raw_angle = 90.0 + servo_trim + (C_err * alpha_gain) - (heading_error_deg * beta_gain)
                 servo_angle = int(np.clip(round(raw_angle), 0, 180))
 
             # ────────────── 아두이노 명령 발행 ──────────────
