@@ -512,11 +512,11 @@ class DriverDashboardHorizon(Node):
         msg.data = [int(actual_v), int(np.clip(servo_angle, 0, 180))]
         self.pub_cmd.publish(msg)
 
-    # 🌟 흰색 차선 전용 자동 인식 및 캘리브레이션 함수 추가
+   # 🌟 흰색 차선 전용 자동 인식 및 캘리브레이션 함수
     def auto_extract_white_lane_color(self, proc_view):
         """
         화면 하단(차량 바로 앞)의 밝은 픽셀(흰색 차선)을 자동으로 찾아
-        글로벌 변수(HSV 값)에 저장하고 트랙바를 갱신합니다.
+        트랙바를 갱신하고, JSON 파일에는 '색상값'만 부분 업데이트합니다.
         """
         hsv = cv2.cvtColor(proc_view, cv2.COLOR_BGR2HSV)
         h_img, w_img = hsv.shape[:2]
@@ -538,21 +538,15 @@ class DriverDashboardHorizon(Node):
             target_v = int(np.median(roi[:, :, 2][mask]))
 
             # 흰색 차선 특성에 맞게 여유(Margin) 강제 설정
-            # 흰색은 Hue(색상)가 무관하며, Saturation(채도)은 낮고 Value(명도)는 높아야 함
             h_min = 0
             h_max = 179
             s_min = 0
-            # 노이즈를 막기 위해 최대 채도는 낮게 제한 (최대 60 근처)
             s_max = min(60, target_s + 40)
-            
-            # V 채널은 찾은 밝기에서 너무 낮아지지 않도록 최소값 설정 (그림자 고려 최소 170)
             v_min = max(170, target_v - 40) 
             v_max = 255
 
             # 1. UI 트랙바 값 자동 업데이트
             w_tuning = self.win_tuning
-            
-            # 흰색을 찾기 위해 배경(Bg) 설정은 강제로 '0:Blk'로 세팅 (검은 바닥에서 밝은 선 찾기)
             cv2.setTrackbarPos("Track Bg (0:Blk, 1:Wht)", w_tuning, 0)
             cv2.setTrackbarPos("Lane Color Min", w_tuning, h_min)
             cv2.setTrackbarPos("Lane Color Max", w_tuning, h_max)
@@ -566,12 +560,32 @@ class DriverDashboardHorizon(Node):
             self.auto_hsv_upper = np.array([h_max, s_max, v_max])
             self.is_color_calibrated = True
 
-            # 3. 자동으로 json 파일에 저장하여 다음 런타임 및 차선변경 시에도 유지
-            self.save_trackbars()
-            print(f"[INFO] 🎯 흰색 차선 자동 인식 및 저장 완료! (최소 밝기 V_min: {v_min}, 최대 채도 S_max: {s_max})")
+            # 3. 전체 저장이 아닌, JSON 파일에서 '색상 값'만 부분 저장!
+            path = "trackbar_settings.json"
+            data = {}
+            if os.path.exists(path):
+                try:
+                    with open(path, "r") as f:
+                        data = json.load(f)
+                except Exception:
+                    pass
+
+            # 색상 관련 키만 덮어쓰기
+            data["Track Bg (0:Blk, 1:Wht)"] = 0
+            data["Lane Color Min"] = h_min
+            data["Lane Color Max"] = h_max
+            data["Lane Vivid Min"] = s_min
+            data["Lane Vivid Max"] = s_max
+            data["Lane Light Min"] = v_min
+            data["Lane Light Max"] = v_max
+
+            with open(path, "w") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+
+            print(f"[INFO] 🎯 흰색 차선 인식 완료! (색상값만 JSON에 업데이트됨: V_min={v_min}, S_max={s_max})")
             return True
         return False
-
+    
     def run_gui_loop(self):
         while self.is_running and rclpy.ok():
             compressed_data = None
