@@ -85,7 +85,7 @@ class DriverDashboardHorizon(Node):
         
         self.miss_center_near = 0
         self.miss_center_far = 0
-        self.center_miss_limit = 6
+        self.center_miss_limit = 12
         self.prev_status_near = "NONE"
         self.prev_status_far = "NONE"
 
@@ -1104,21 +1104,11 @@ class DriverDashboardHorizon(Node):
                 beta_gain  = up.get("beta_gain",  0.5)
                 servo_trim = up.get("servo_trim",  0)
 
-                raw_angle = 90.0 + servo_trim + (C_err * alpha_gain) - (heading_error_deg * beta_gain)
+                raw_angle = 90.0 + servo_trim + (C_err * alpha_gain) + (heading_error_deg * beta_gain)
                 servo_angle = int(np.clip(round(raw_angle), 0, 180))
 
             # ────────────── 아두이노 명령 발행 ──────────────
             base_speed = up.get("base_speed", 0)
-            curve_drop_ratio = up.get("curve_speed_drop", 0.6) # 트랙바 값 가져오기
-
-            # 조향각이 90도(직진)에서 얼마나 벗어났는지 계산 (0 ~ 45도 이상)
-            steer_diff = abs(servo_angle - 90)
-            
-            # 조향각 편차를 0.0 ~ 1.0 사이로 정규화 (예: 40도 꺾였을 때 최대 감속)
-            steer_factor = min(1.0, steer_diff / 40.0) 
-
-            # 직선에서는 base_speed, 코너에서는 최대 curve_drop_ratio 만큼 감속된 속도
-            dynamic_speed = base_speed * (1.0 - (curve_drop_ratio * steer_factor))
 
             if self._start_mode:
                 elapsed    = time.time() - self._ramp_start_t
@@ -1129,9 +1119,9 @@ class DriverDashboardHorizon(Node):
                     self._start_mode = False   
                 effective_speed = ramped_spd
             elif self._driving:
-                effective_speed = int(dynamic_speed)   # <- 고정 속도 대신 코너 감속 속도 적용
+                effective_speed = base_speed   
             else:
-                effective_speed = 0     
+                effective_speed = 0            
 
             servo_active = self._driving or self._start_mode
             final_servo  = servo_angle if servo_active else (90 + up.get("servo_trim", 0))
