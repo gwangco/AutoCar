@@ -114,18 +114,25 @@ class DriverDashboardHorizon(Node):
         self.arduino_bat_j   = 0
         self.arduino_bat_m   = 0
 
-        self.KICKSTART_SPEED    = 2000
-        self.KICKSTART_DURATION = 0.15
-        self.DEAD_ZONE          = 1200
+       # (수정 후 코드)
+        self.KICKSTART_SPEED    = 0     # 🚀 2000에서 0으로 변경! (강제 급발진 삭제)
+        self.KICKSTART_DURATION = 0.0   # 🚀 0.15에서 0.0으로 변경!
+        self.DEAD_ZONE          = 0.0
         self._kickstart_until   = 0.0
         self._prev_target_v     = 0
 
-        self.RAMP_DURATION    = 2.0
+        self.RAMP_DURATION    = 0.0     # 🚀 2.0에서 4.0으로 변경 (4초에 걸쳐 서서히 목표 속도까지 도달)
         self._start_mode      = False
         self._ramp_start_t    = 0.0
         self._ramp_start_spd  = 0
         self._ramp_target_spd = 0
         self._driving         = False
+
+        # [추가] 조향각 Slew Rate Limiter를 위한 이전 프레임 각도 저장 변수
+        self.prev_servo_angle = 90.0
+
+        # [추가] 차선 추종 상태 관리를 위한 글로벌 변수 (기본값: 오른쪽 차선 고정)
+        self.global_lane_state = "RIGHT_LOCK"
 
         self.pub_cmd = self.create_publisher(Int32MultiArray, 'vehicle_cmd1', 10)
         self.sub_status = self.create_subscription(
@@ -139,7 +146,7 @@ class DriverDashboardHorizon(Node):
         self.win_set_cam = "Set 1: Camera & BEV"
         self.win_set_lidar = "Set 2B: Lidar"
         self.win_motor = "Set 3: Motor Control"
-        self.win_info = "Status & Telemetry Dashboard" # 이름 변경
+        self.win_info = "Status & Telemetry Dashboard" 
         self.win_mask = "Color Filter Mask (Debug)"
         self.win_lidar_radar = "LiDAR ROI Radar" 
 
@@ -156,7 +163,7 @@ class DriverDashboardHorizon(Node):
         cv2.namedWindow(self.win_motor, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_motor, 450, 180)
         cv2.namedWindow(self.win_info, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(self.win_info, 600, 850) # 더 크게
+        cv2.resizeWindow(self.win_info, 600, 850) 
         cv2.namedWindow(self.win_mask, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_mask, 640, 360)
         cv2.namedWindow(self.win_lidar_radar, cv2.WINDOW_NORMAL)
@@ -182,7 +189,8 @@ class DriverDashboardHorizon(Node):
         w_tuning = self.win_tuning
 
         cv2.createTrackbar("Track Bg (0:Blk, 1:Wht)", w_tuning, 0, 1, lambda x: None)
-        cv2.createTrackbar("Track Mode (0:A,1:L,2:R,3:Direct)", w_tuning, 3, 3, lambda x: None)
+        # [수정] 기본 추종 모드를 2(오른쪽 고정)로 변경
+        cv2.createTrackbar("Track Mode (0:A,1:L,2:R,3:Direct)", w_tuning, 2, 3, lambda x: None)
         cv2.createTrackbar("Center Offset (500=0)", w_tuning, 500, 1000, lambda x: None)
 
         cv2.createTrackbar("Lane Color Min", w_tuning, 0, 179, lambda x: None)
@@ -256,7 +264,7 @@ class DriverDashboardHorizon(Node):
                 "y_top":         cv2.getTrackbarPos("View Top Y",     w1),
                 "y_btm":         cv2.getTrackbarPos("View Btm Y",     w1),
 
-                "track_bg":    cv2.getTrackbarPos("Track Bg (0:Blk, 1:Wht)",         w_tuning),
+                "track_bg":    cv2.getTrackbarPos("Track Bg (0:Blk, 1:Wht)",          w_tuning),
                 "track_mode":  cv2.getTrackbarPos("Track Mode (0:A,1:L,2:R,3:Direct)",w_tuning),
                 "center_offset":cv2.getTrackbarPos("Center Offset (500=0)",            w_tuning) - 500,
                 "cut_y":        cv2.getTrackbarPos("Cut Horizon Y",    w_tuning),
@@ -362,6 +370,7 @@ class DriverDashboardHorizon(Node):
             out[labels == lab] = 255
         return out
 
+    # 🌟 직선 여부를 교차 검증하여 a 요동치는 것을 잡는 로직 적용 🌟
     def check_valid_lane(self, mask, y_pts, x_pts, min_pts=80, min_y_spread=60, max_curve=0.01, max_y_gap=None):
         if np.sum(mask) < int(min_pts): return False, None
         y = y_pts[mask].astype(np.float32)
@@ -401,10 +410,29 @@ class DriverDashboardHorizon(Node):
         y2_spread = float(np.max(y2) - np.min(y2))
         if y2_spread < float(min_y_spread): return False, None
 
-        fit, _ = self.polyfit_with_rankcheck(y2, x2, 2)
-        if fit is None: return False, None
-        if abs(fit[0]) > float(max_curve): return False, None
-        return True, fit
+        # 🌟 2차 함수(곡선)와 1차 함수(직선) 비교 검증 🌟
+        fit_quad, _ = self.polyfit_with_rankcheck(y2, x2, 2)
+        fit_line, _ = self.polyfit_with_rankcheck(y2, x2, 1)
+
+        if fit_quad is None or fit_line is None: 
+            return False, None
+
+        # 두 피팅 방식의 평균 픽셀 오차를 계산
+        pred_quad = fit_quad[0]*y2*y2 + fit_quad[1]*y2 + fit_quad[2]
+        pred_line = fit_line[0]*y2 + fit_line[1]
+
+        err_quad = np.mean(np.abs(x2 - pred_quad))
+        err_line = np.mean(np.abs(x2 - pred_line))
+
+        # 만약 직선으로 구한 오차와 곡선으로 구한 오차의 차이가 3픽셀 미만이라면
+        # 사실상 완벽한 직선이라고 판단하여 a값을 0으로 강제 고정함 (요동 방지)
+        if (err_line - err_quad) < 3.0:
+            final_fit = np.array([0.0, fit_line[0], fit_line[1]], dtype=np.float64)
+        else:
+            final_fit = fit_quad
+
+        if abs(final_fit[0]) > float(max_curve): return False, None
+        return True, final_fit
 
     def eval_poly(self, fit, y):
         return fit[0]*y*y + fit[1]*y + fit[2]
@@ -614,6 +642,14 @@ class DriverDashboardHorizon(Node):
             if not self.ui_params: continue
             up = self.ui_params
 
+            # [수정] UI에서 받은 값을 글로벌 상태로 맵핑 (차선 고정 로직 강제화)
+            if up["track_mode"] == 2:
+                self.global_lane_state = "RIGHT_LOCK"
+            elif up["track_mode"] == 1:
+                self.global_lane_state = "LEFT_LOCK"
+            else:
+                self.global_lane_state = "AUTO"
+
             # =========================================================
             # 🚀 LiDAR 장애물 감지 로직
             # =========================================================
@@ -789,34 +825,32 @@ class DriverDashboardHorizon(Node):
                 self.auto_extract_white_lane_color(proc_view)
 
             if self.clicked_point is not None:
-                cxx, cyy = self.clicked_point
-                self.clicked_point = None
-                cxx_p = int(cxx * self.proc_scale)
-                cyy_p = int(cyy * self.proc_scale)
-                if 0 <= cxx_p < self.proc_w and 0 <= cyy_p < self.proc_h:
-                    pixel_bgr = proc_view[cyy_p, cxx_p]
-                    pixel_hsv = cv2.cvtColor(np.uint8([[pixel_bgr]]), cv2.COLOR_BGR2HSV)[0][0]
-                    p_h, p_s, p_v = int(pixel_hsv[0]), int(pixel_hsv[1]), int(pixel_hsv[2])
-                    margin_h, margin_s, margin_v = 15, 50, 50
-                    w_tuning = self.win_tuning
-                    cv2.setTrackbarPos("Lane Color Min", w_tuning, max(0, p_h - margin_h))
-                    cv2.setTrackbarPos("Lane Color Max", w_tuning, min(179, p_h + margin_h))
-                    cv2.setTrackbarPos("Lane Vivid Min", w_tuning, max(0, p_s - margin_s))
-                    cv2.setTrackbarPos("Lane Vivid Max", w_tuning, min(255, p_s + margin_s))
-                    cv2.setTrackbarPos("Lane Light Min", w_tuning, max(0, p_v - margin_v))
-                    cv2.setTrackbarPos("Lane Light Max", w_tuning, min(255, p_v + margin_v))
-                    
-                    self.is_color_calibrated = True 
+                self.clicked_point = None 
 
             hsv = cv2.cvtColor(proc_view, cv2.COLOR_BGR2HSV)
 
+            # 🌟 [수정] 바닥 인식 방지를 위해 검은색 마스크 기반 필터링 추가 🌟
             if up["track_bg"] == 1:
+                # 검은색 차선을 찾는 로직 (기존 유지)
                 v_threshold = up["hsv_lower"][2]
                 lower_black  = np.array([0,   0,   0])
                 upper_black  = np.array([179, 255, v_threshold])
                 binary_mask  = cv2.inRange(hsv, lower_black, upper_black)
             else:
-                binary_mask = cv2.inRange(hsv, up["hsv_lower"], up["hsv_upper"])
+                # 흰색 차선을 찾는 로직 (검은 바닥과 맞닿은 흰색만 인식)
+                white_mask = cv2.inRange(hsv, up["hsv_lower"], up["hsv_upper"])
+                
+                # 명도 120 이하의 어두운 영역을 검은색 바닥으로 간주
+                lower_black_floor = np.array([0, 0, 0])
+                upper_black_floor = np.array([179, 255, 120])
+                black_floor_mask = cv2.inRange(hsv, lower_black_floor, upper_black_floor)
+                
+                # 검은색 바닥 영역을 넓게 확장(Dilation)시켜 차선 두께만큼 덮음
+                kernel_dilate = np.ones((31, 31), np.uint8)
+                black_dilated = cv2.dilate(black_floor_mask, kernel_dilate, iterations=1)
+                
+                # 흰색이면서, 검은 바닥 영역 안에 위치한 픽셀만 남김 (허공이나 벽의 밝은색 배제)
+                binary_mask = cv2.bitwise_and(white_mask, black_dilated)
 
             color_extracted = cv2.bitwise_and(proc_view, proc_view, mask=binary_mask)
 
@@ -952,8 +986,8 @@ class DriverDashboardHorizon(Node):
                     mask_near = cy_pts >= split_y
                     mask_far = (cy_pts < split_y) & (cy_pts >= fit_limit_y)
                     
-                    valid_center_near, center_fit_near_raw = self.check_valid_lane(mask_near, cy_pts, cx_pts, min_pts=25, min_y_spread=20, max_curve=0.25)
-                    valid_center_far, center_fit_far_raw  = self.check_valid_lane(mask_far,  cy_pts, cx_pts, min_pts=30, min_y_spread=25, max_curve=0.25)
+                    valid_center_near, center_fit_near_raw = self.check_valid_lane(mask_near, cy_pts, cx_pts, min_pts=25, min_y_spread=20, max_curve=0.05)
+                    valid_center_far, center_fit_far_raw  = self.check_valid_lane(mask_far,  cy_pts, cx_pts, min_pts=30, min_y_spread=25, max_curve=0.05)
                     
                     if valid_center_near:
                         center_fit_near = center_fit_near_raw
@@ -1060,15 +1094,17 @@ class DriverDashboardHorizon(Node):
                 mask_l_far = (lefty < split_y) & (lefty >= fit_limit_y)
                 mask_r_far = (righty < split_y) & (righty >= fit_limit_y)
 
-                valid_l_near, l_fit_near = self.check_valid_lane(mask_l_near, lefty, leftx, min_pts=40, min_y_spread=30, max_curve=0.25)
-                valid_r_near, r_fit_near = self.check_valid_lane(mask_r_near, righty, rightx, min_pts=40, min_y_spread=30, max_curve=0.25)
-                valid_l_far, l_fit_far = self.check_valid_lane(mask_l_far, lefty, leftx, min_pts=50, min_y_spread=40, max_curve=0.25, max_y_gap=45.0)
-                valid_r_far, r_fit_far = self.check_valid_lane(mask_r_far, righty, rightx, min_pts=50, min_y_spread=40, max_curve=0.25, max_y_gap=45.0)
+                valid_l_near, l_fit_near = self.check_valid_lane(mask_l_near, lefty, leftx, min_pts=40, min_y_spread=30, max_curve=0.05)
+                valid_r_near, r_fit_near = self.check_valid_lane(mask_r_near, righty, rightx, min_pts=40, min_y_spread=30, max_curve=0.05)
+                valid_l_far, l_fit_far = self.check_valid_lane(mask_l_far, lefty, leftx, min_pts=50, min_y_spread=40, max_curve=0.05, max_y_gap=45.0)
+                valid_r_far, r_fit_far = self.check_valid_lane(mask_r_far, righty, rightx, min_pts=50, min_y_spread=40, max_curve=0.05, max_y_gap=45.0)
 
-                if up["track_mode"] == 1:
-                    valid_r_near = False; valid_r_far = False
-                elif up["track_mode"] == 2:
-                    valid_l_near = False; valid_l_far = False
+                if self.global_lane_state == "RIGHT_LOCK":
+                    if valid_r_near: valid_l_near = False 
+                    if valid_r_far:  valid_l_far = False
+                elif self.global_lane_state == "LEFT_LOCK":
+                    if valid_l_near: valid_r_near = False 
+                    if valid_l_far:  valid_r_far = False
 
                 if valid_l_near and valid_r_near:
                     y_mid = float((split_y + (self.proc_h - 1)) / 2.0)
@@ -1164,14 +1200,14 @@ class DriverDashboardHorizon(Node):
             servo_angle       = 90
             C_err             = 0.0
             B_val             = 0.0
-            curve_a_val       = 0.0 # 곡률(2차항 계수) 추가
+            curve_a_val       = 0.0 
             heading_error_deg = 0.0
             crosstrack_error_mm = 0.0
             lane_side_status    = "UNKNOWN"
             tracking_status     = "LOST LANE"
             
-            alpha_term = 0.0 # P-Force
-            beta_term = 0.0  # D-Force
+            alpha_term = 0.0 
+            beta_term = 0.0  
 
             alpha_gain = up.get("alpha_gain", 0.1)
             beta_gain  = up.get("beta_gain",  0.5)
@@ -1204,7 +1240,16 @@ class DriverDashboardHorizon(Node):
                 alpha_term = C_err * alpha_gain
                 beta_term = heading_error_deg * beta_gain
                 raw_angle = 90.0 + servo_trim + alpha_term - beta_term
-                servo_angle = int(np.clip(round(raw_angle), 0, 180))
+
+                # 💡 [추가] 조향각 Slew Rate Limiter (급격한 서보 회전 방지)
+                max_angle_change = 5.0 # 한 프레임당 최대 5도 제한
+                angle_diff = raw_angle - self.prev_servo_angle
+                angle_diff = np.clip(angle_diff, -max_angle_change, max_angle_change)
+                
+                smoothed_angle = self.prev_servo_angle + angle_diff
+                self.prev_servo_angle = smoothed_angle
+                
+                servo_angle = int(np.clip(round(smoothed_angle), 0, 180))
 
             # ────────────── 아두이노 명령 발행 ──────────────
             base_speed = up.get("base_speed", 0)
@@ -1249,11 +1294,11 @@ class DriverDashboardHorizon(Node):
             if self._ui_img.shape[0] != ui_h:
                 self._ui_img = np.zeros((ui_h, ui_w, 3), dtype=np.uint8)
             ui_img = self._ui_img
-            ui_img[:] = (25, 25, 30) # 약간 다크 네이비톤 배경
+            ui_img[:] = (25, 25, 30) 
 
             # --- 상단 상태바 ---
             header_color = (0, 100, 0)
-            header_text = "STANDBY  [S]start [X]stop [P]save [L]load [A]Auto-Color"
+            header_text = f"MODE: {self.global_lane_state} | [S]start [X]stop"
             if self.avoidance_state != "NORMAL":
                 header_color = (0, 140, 255)
                 header_text = f"OVERTAKING: {self.avoidance_state} | Offset: {self.target_offset_mm}mm"
@@ -1267,7 +1312,7 @@ class DriverDashboardHorizon(Node):
                 header_text = f"START MODE {ramp_pct}% | Target Spd: {target_v}"
             elif self._driving:
                 header_color = (0, 130, 60)
-                header_text = f"AUTONOMOUS DRIVING | Speed: {target_v} | [X] Stop"
+                header_text = f"AUTONOMOUS DRIVING ({self.global_lane_state}) | Spd: {target_v}"
 
             cv2.rectangle(ui_img, (0, 0), (ui_w, 40), header_color, -1)
             cv2.putText(ui_img, header_text, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255,255,255), 2)
@@ -1289,17 +1334,14 @@ class DriverDashboardHorizon(Node):
             # --- 섹션 2. 차량 에러(Error) 지표 시각화 ---
             cv2.putText(ui_img, "2. VEHICLE ERROR METRICS", (15, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,200,100), 2); y += LH
             
-            # Cross Track Error Bar
             txt(ui_img, "Cross Err (mm)", f"{crosstrack_error_mm:+6.1f}", 20, y, (0,255,255))
             self.draw_bar(ui_img, 240, y-15, 300, 20, crosstrack_error_mm, -500, 500, (0,255,255), center_zero=True)
             y += LH
             
-            # Heading Error Bar
             txt(ui_img, "Heading (deg) ", f"{heading_error_deg:+6.2f}", 20, y, (0,255,0))
             self.draw_bar(ui_img, 240, y-15, 300, 20, heading_error_deg, -45, 45, (0,255,0), center_zero=True)
             y += LH
             
-            # 곡률 (Curve a value) - 문제의 2차항 수치
             _cr = min(1.0, abs(curve_a_val) * 5000.0)
             color_a = (0, 255, 0) if _cr < 0.2 else (0, 165, 255) if _cr < 0.6 else (0, 0, 255)
             txt(ui_img, "Curve 'a' val ", f"{curve_a_val:+.6f}", 20, y, color_a)
@@ -1311,17 +1353,14 @@ class DriverDashboardHorizon(Node):
             # --- 섹션 3. 조향 힘(Steering Forces) 밸런스 ---
             cv2.putText(ui_img, "3. STEERING FORCE BALANCE", (15, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,200,100), 2); y += LH
             
-            # Alpha가 꺾으려는 각도
             txt(ui_img, "Alpha Force   ", f"{alpha_term:+6.1f} deg", 20, y, (255,100,100))
             self.draw_bar(ui_img, 240, y-15, 300, 20, alpha_term, -45, 45, (255,100,100), center_zero=True)
             y += LH
             
-            # Beta가 저항하는(꺾으려는) 각도 (부호 반대로 반영됨)
             txt(ui_img, "Beta Force    ", f"{-beta_term:+6.1f} deg", 20, y, (100,100,255))
             self.draw_bar(ui_img, 240, y-15, 300, 20, -beta_term, -45, 45, (100,100,255), center_zero=True)
             y += LH
 
-            # 최종 각도 결과
             txt(ui_img, "FINAL SERVO   ", f"{servo_angle:3d} deg", 20, y, (255,255,0), font_scale=0.7)
             self.draw_bar(ui_img, 240, y-15, 300, 24, servo_angle - 90, -45, 45, (255,255,0), center_zero=True)
             y += LH + 10
