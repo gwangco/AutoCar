@@ -21,7 +21,7 @@ class DriverDashboardHorizon(Node):
         self.REAL_LANE_WIDTH_MM    = 450.0          # 규정에 따른 1차로 폭
         self.REAL_BOUNDARY_WIDTH   = 50.0           # 노란색 경계선 폭
         self.REAL_TOTAL_WIDTH_MM   = 1350.0         # 3차로 기준 최대 폭
-        self.BEV_WIDTH_PX          = 1280            
+        self.BEV_WIDTH_PX          = 1280           
         self.BEV_HEIGHT_PX         = 720            
 
         self.PX_PER_MM = self.BEV_WIDTH_PX / self.REAL_TOTAL_WIDTH_MM
@@ -168,6 +168,11 @@ class DriverDashboardHorizon(Node):
         self.init_trackbars()
         self.load_trackbars()
         self.ui_params = {}
+
+        # 🌟 자동 차선(흰색) 색상 인식용 글로벌 변수
+        self.is_color_calibrated = False   # 색상 자동 인식 완료 여부
+        self.auto_hsv_lower = None         # 저장될 HSV 하한값
+        self.auto_hsv_upper = None         # 저장될 HSV 상한값
 
     def mouse_callback_event(self, event, x, y, flags, param):
         if event == cv2.EVENT_LBUTTONDOWN:
@@ -507,6 +512,66 @@ class DriverDashboardHorizon(Node):
         msg.data = [int(actual_v), int(np.clip(servo_angle, 0, 180))]
         self.pub_cmd.publish(msg)
 
+    # 🌟 흰색 차선 전용 자동 인식 및 캘리브레이션 함수 추가
+    def auto_extract_white_lane_color(self, proc_view):
+        """
+        화면 하단(차량 바로 앞)의 밝은 픽셀(흰색 차선)을 자동으로 찾아
+        글로벌 변수(HSV 값)에 저장하고 트랙바를 갱신합니다.
+        """
+        hsv = cv2.cvtColor(proc_view, cv2.COLOR_BGR2HSV)
+        h_img, w_img = hsv.shape[:2]
+
+        # 화면 하단 40% 영역(ROI) 추출 (차량이 위치한 곳 근처)
+        roi_y_start = int(h_img * 0.6)
+        roi = hsv[roi_y_start:h_img, :]
+
+        # 흰색 차선은 명도(V)가 높으므로 V 채널을 분석
+        v_channel = roi[:, :, 2]
+        
+        # 상위 5% 밝기를 가진 픽셀들을 흰색 차선 후보로 추정
+        threshold_val = np.percentile(v_channel, 95)
+        mask = v_channel >= threshold_val
+
+        if np.sum(mask) > 50: # 유효한 픽셀이 충분히 존재하면
+            target_h = int(np.median(roi[:, :, 0][mask]))
+            target_s = int(np.median(roi[:, :, 1][mask]))
+            target_v = int(np.median(roi[:, :, 2][mask]))
+
+            # 흰색 차선 특성에 맞게 여유(Margin) 강제 설정
+            # 흰색은 Hue(색상)가 무관하며, Saturation(채도)은 낮고 Value(명도)는 높아야 함
+            h_min = 0
+            h_max = 179
+            s_min = 0
+            # 노이즈를 막기 위해 최대 채도는 낮게 제한 (최대 60 근처)
+            s_max = min(60, target_s + 40)
+            
+            # V 채널은 찾은 밝기에서 너무 낮아지지 않도록 최소값 설정 (그림자 고려 최소 170)
+            v_min = max(170, target_v - 40) 
+            v_max = 255
+
+            # 1. UI 트랙바 값 자동 업데이트
+            w_tuning = self.win_tuning
+            
+            # 흰색을 찾기 위해 배경(Bg) 설정은 강제로 '0:Blk'로 세팅 (검은 바닥에서 밝은 선 찾기)
+            cv2.setTrackbarPos("Track Bg (0:Blk, 1:Wht)", w_tuning, 0)
+            cv2.setTrackbarPos("Lane Color Min", w_tuning, h_min)
+            cv2.setTrackbarPos("Lane Color Max", w_tuning, h_max)
+            cv2.setTrackbarPos("Lane Vivid Min", w_tuning, s_min)
+            cv2.setTrackbarPos("Lane Vivid Max", w_tuning, s_max)
+            cv2.setTrackbarPos("Lane Light Min", w_tuning, v_min)
+            cv2.setTrackbarPos("Lane Light Max", w_tuning, v_max)
+            
+            # 2. 글로벌(클래스) 변수 업데이트
+            self.auto_hsv_lower = np.array([h_min, s_min, v_min])
+            self.auto_hsv_upper = np.array([h_max, s_max, v_max])
+            self.is_color_calibrated = True
+
+            # 3. 자동으로 json 파일에 저장하여 다음 런타임 및 차선변경 시에도 유지
+            self.save_trackbars()
+            print(f"[INFO] 🎯 흰색 차선 자동 인식 및 저장 완료! (최소 밝기 V_min: {v_min}, 최대 채도 S_max: {s_max})")
+            return True
+        return False
+
     def run_gui_loop(self):
         while self.is_running and rclpy.ok():
             compressed_data = None
@@ -603,11 +668,9 @@ class DriverDashboardHorizon(Node):
             current_time = time.time()
             if self.lidar_detected and self.lidar_min_distance < up["warn_dist"]:
                 if self.avoidance_state == "NORMAL":
-                    # 장애물이 우측에 있으면 좌측으로 1개 차로(450mm) 부드럽게 회피
                     if self.obstacle_side == "RIGHT":
                         self.avoidance_state = "AVOIDING_LEFT"
                         self.target_offset_mm = -self.REAL_LANE_WIDTH_MM
-                    # 좌측이나 중앙에 있으면 우측으로 회피
                     else:
                         self.avoidance_state = "AVOIDING_RIGHT"
                         self.target_offset_mm = self.REAL_LANE_WIDTH_MM
@@ -619,7 +682,6 @@ class DriverDashboardHorizon(Node):
                     self.avoidance_state = "NORMAL"
                     self.target_offset_mm = 0.0
             
-            # 스무스한 차선 변경을 위한 Low-pass filter 유지
             alpha_offset = 0.05
             self.current_offset_mm = (1.0 - alpha_offset) * self.current_offset_mm + alpha_offset * self.target_offset_mm
 
@@ -691,6 +753,10 @@ class DriverDashboardHorizon(Node):
 
             out_img = proc_view.copy()
 
+            # 🌟 [핵심 변경] 아직 색상 캘리브레이션이 안 되었다면 자동으로 한 번 실행 (흰색 특화)
+            if not self.is_color_calibrated:
+                self.auto_extract_white_lane_color(proc_view)
+
             if self.clicked_point is not None:
                 cxx, cyy = self.clicked_point
                 self.clicked_point = None
@@ -708,6 +774,10 @@ class DriverDashboardHorizon(Node):
                     cv2.setTrackbarPos("Lane Vivid Max", w_tuning, min(255, p_s + margin_s))
                     cv2.setTrackbarPos("Lane Light Min", w_tuning, max(0, p_v - margin_v))
                     cv2.setTrackbarPos("Lane Light Max", w_tuning, min(255, p_v + margin_v))
+                    
+                    # 수동 클릭 시에도 인식 완료 처리 및 저장
+                    self.is_color_calibrated = True 
+                    self.save_trackbars()
 
             # ── 색상 추출 (규정에 맞게 노란색 경계선 무시) ──
             hsv = cv2.cvtColor(proc_view, cv2.COLOR_BGR2HSV)
@@ -718,9 +788,8 @@ class DriverDashboardHorizon(Node):
                 lower_black  = np.array([0,   0,   0])
                 upper_black  = np.array([179, 255, v_threshold])
                 binary_mask  = cv2.inRange(hsv, lower_black, upper_black)
-                # 주의: mask_yellow 삭제 완료. 노란색 경계선에 이끌려 차선을 이탈하지 않음.
             else:
-                # 바닥이 검정일 경우 -> 흰색 차선 추출
+                # 바닥이 검정일 경우 -> 흰색 차선 추출 (디폴트 설정)
                 binary_mask = cv2.inRange(hsv, up["hsv_lower"], up["hsv_upper"])
 
             color_extracted = cv2.bitwise_and(proc_view, proc_view, mask=binary_mask)
@@ -1131,9 +1200,9 @@ class DriverDashboardHorizon(Node):
                 self._start_mode = False
                 self._driving    = False
             elif effective_speed == 0:
-                target_v = 0                   
+                target_v = 0                    
             elif fit_to_use is None:
-                target_v = 0                   
+                target_v = 0                    
             else:
                 target_v = effective_speed
 
@@ -1162,7 +1231,7 @@ class DriverDashboardHorizon(Node):
                 cv2.putText(ui_img, f"DRIVING  spd:{target_v}  [X]stop [P]save [L]load", (8, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255,255,255), 1)
             else:
                 cv2.rectangle(ui_img, (0, 0), (ui_w, 40), (0, 100, 0), -1)
-                cv2.putText(ui_img, "STANDBY  [S]start [X]stop [P]save [L]load", (8, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255,255,255), 1)
+                cv2.putText(ui_img, "STANDBY  [S]start [X]stop [P]save [L]load [A]Auto-Color", (8, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255,255,255), 1)
 
             LH  = 26   
             y   = 55   
@@ -1196,7 +1265,7 @@ class DriverDashboardHorizon(Node):
                 _A  = abs(float(fit_to_use[0])) if fit_to_use is not None else 0.0
                 _cr = min(1.0, _A * 5000.0)
                 bar = '|' * int(_cr * 16) + '.' * (16 - int(_cr * 16))
-                txt(ui_img, "Curve        ", f"[{bar}] {_cr:.2f}", y, (255,200,100)); y += LH
+                txt(ui_img, "Curve       ", f"[{bar}] {_cr:.2f}", y, (255,200,100)); y += LH
                 txt(ui_img, "Beta applied", f"{beta_gain:.3f} (Fixed)", y, (255,200,100)); y += LH
             except Exception:
                 y += LH * 2
@@ -1243,6 +1312,10 @@ class DriverDashboardHorizon(Node):
             is_plain_key = (raw_k != -1) and (raw_k < 256)
             if k == 27 or (is_plain_key and k == ord('q')):
                 self.is_running = False
+            # 🌟 [추가됨] 'A' 또는 'a' 키를 누르면 차선 색상 수동으로 재인식 (빛 환경이 바뀌었을 때 대비)
+            elif is_plain_key and (k == ord('a') or k == ord('A')):
+                self.is_color_calibrated = False
+                print("[INFO] 🔄 흰색 차선 자동 인식 재시도")
             elif is_plain_key and (k == ord('s') or k == ord('S')):
                 target_spd = up.get("base_speed", 0)
                 dead_zone  = up.get("dead_zone", self.DEAD_ZONE)
