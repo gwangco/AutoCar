@@ -1,21 +1,21 @@
 {
   "Track Bg (0:Blk, 1:Wht)": 0,
-  "Track Mode (0:A,1:L,2:R,3:Direct)": 3,
   "Center Offset (500=0)": 500,
   "Lane Color Min": 0,
   "Lane Color Max": 179,
   "Lane Vivid Min": 0,
   "Lane Vivid Max": 60,
-  "Lane Light Min": 212,
+  "Lane Light Min": 209,
   "Lane Light Max": 255,
   "Sliding Windows": 13,
   "Window Margin": 78,
   "Lane Width Init": 650,
-  "Split Y (Near/Far)": 410,
-  "Max Fit Dist Y": 273,
+  "Split Y (Near/Far)": 479,
+  "Max Fit Dist Y": 277,
   "Cut Horizon Y": 0,
   "Alpha Gain x1000": 120,
-  "Beta Gain x1000": 1700,
+  "Beta Gain x1000": 1412,
+  "Gamma Gain x1000": 374,
   "Use Undistort": 1,
   "Cam Center X": 617,
   "Cam Center Y": 269,
@@ -37,5 +37,11 @@
   "Servo Gain x100": 180,
   "Curve Speed Drop %": 0,
   "Dead Zone x100": 3,
-  "Servo Trim (100=center)": 93
+  "Servo Trim (100=center)": 95,
+  "mode_offsets": {
+    "0": 0,
+    "1": 0,
+    "2": 0,
+    "3": 0
+  }
 }
