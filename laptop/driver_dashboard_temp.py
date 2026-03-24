@@ -191,7 +191,7 @@ class DriverDashboardHorizon(Node):
         self.ui_params = {}
 
         # 🌟 자동 차선(흰색) 색상 인식용 글로벌 변수
-        self.is_color_calibrated = False   
+        self.is_color_calibrated = os.path.exists("trackbar_settings.json")   
         self.auto_hsv_lower = None         
         self.auto_hsv_upper = None         
 
@@ -476,30 +476,45 @@ class DriverDashboardHorizon(Node):
         return smoothed_fit, 0
 
     def _trackbar_map(self):
-        w_t = self.win_tuning
-        w1 = self.win_set_cam
-        wl = self.win_set_lidar
-        wm = self.win_motor
+        w_t = self.win_tuning     # "Lane Tuning Panel"
+        w1  = self.win_set_cam    # "Set 1: Camera & BEV"
+        wl  = self.win_set_lidar  # "Set 2B: Lidar"
+        wm  = self.win_motor      # "Set 3: Motor Control"
         return {
-            "Track Bg (0:Blk, 1:Wht)":              w_t,
-            "Track Mode (0:A,1:L,2:R,3:Direct)":    w_t,
-            "Center Offset (500=0)":                 w_t,
-            "Lane Color Min": w_t, "Lane Color Max": w_t,
-            "Lane Vivid Min": w_t, "Lane Vivid Max": w_t,
-            "Lane Light Min": w_t, "Lane Light Max": w_t,
-            "Sliding Windows": w_t, "Window Margin": w_t,
-            "Lane Width Init": w_t,
-            "Split Y (Near/Far)": w_t, "Max Fit Dist Y": w_t, "Cut Horizon Y": w_t,
-            "Alpha Gain x1000": w_t, "Beta Gain x1000": w_t,
-            "Gamma Gain x1000": w_t,   # ✅ 이 줄이 누락되어 있었음! 추가
-            "Use Undistort": w1, "Cam Center X": w1, "Cam Center Y": w1,
-            "FOV Omega": w1, "FOV Zoom": w1, "Center X Offset": w1,
-            "View Top W": w1, "View Btm W": w1, "View Top Y": w1, "View Btm Y": w1,
-            "Use Lidar": wl, "Lidar Zoom": wl, "Lidar Move X": wl, "Lidar Move Y": wl,
-            "Warn Dist": wl, "Warn Width": wl, "Lidar Flip": wl,
-            "Base Speed x100 (0=STOP)": wm, "Servo Gain x100": wm,
-            "Curve Speed Drop %": wm, "Dead Zone x100": wm,
-            "Servo Trim (100=center)": wm,
+            "Track Bg (0:Blk, 1:Wht)":           w_t,
+            "Track Mode (0:A,1:L,2:R,3:Direct)": w_t,
+            "Center Offset (500=0)":              w_t,
+
+            # ✅ 아래 6개 모두 반드시 w_t (win_tuning) 이어야 함
+            "Lane Color Min":  w_t,
+            "Lane Color Max":  w_t,
+            "Lane Vivid Min":  w_t,
+            "Lane Vivid Max":  w_t,   # ← 여기가 w1 또는 누락되어 있었음
+            "Lane Light Min":  w_t,
+            "Lane Light Max":  w_t,
+
+            "Sliding Windows":    w_t,
+            "Window Margin":      w_t,
+            "Lane Width Init":    w_t,
+            "Split Y (Near/Far)": w_t,
+            "Max Fit Dist Y":     w_t,
+            "Cut Horizon Y":      w_t,
+            "Alpha Gain x1000":   w_t,
+            "Beta Gain x1000":    w_t,
+            "Gamma Gain x1000":   w_t,   # ← 이전에 수정한 항목
+
+            "Use Undistort":  w1, "Cam Center X":    w1, "Cam Center Y": w1,
+            "FOV Omega":      w1, "FOV Zoom":        w1, "Center X Offset": w1,
+            "View Top W":     w1, "View Btm W":      w1,
+            "View Top Y":     w1, "View Btm Y":      w1,
+
+            "Use Lidar":   wl, "Lidar Zoom":   wl,
+            "Lidar Move X": wl, "Lidar Move Y": wl,
+            "Warn Dist":   wl, "Warn Width":   wl, "Lidar Flip": wl,
+
+            "Base Speed x100 (0=STOP)": wm, "Servo Gain x100":    wm,
+            "Curve Speed Drop %":       wm, "Dead Zone x100":     wm,
+            "Servo Trim (100=center)":  wm,
         }
 
 
@@ -562,62 +577,42 @@ class DriverDashboardHorizon(Node):
     def auto_extract_white_lane_color(self, proc_view):
         hsv = cv2.cvtColor(proc_view, cv2.COLOR_BGR2HSV)
         h_img, w_img = hsv.shape[:2]
-
         roi_y_start = int(h_img * 0.6)
         roi = hsv[roi_y_start:h_img, :]
         v_channel = roi[:, :, 2]
-        
         threshold_val = np.percentile(v_channel, 95)
         mask = v_channel >= threshold_val
 
         if np.sum(mask) > 50:
-            target_h = int(np.median(roi[:, :, 0][mask]))
             target_s = int(np.median(roi[:, :, 1][mask]))
             target_v = int(np.median(roi[:, :, 2][mask]))
 
-            h_min = 0
-            h_max = 179
+            h_min, h_max = 0, 179
             s_min = 0
             s_max = min(60, target_s + 40)
-            v_min = max(170, target_v - 40) 
+            v_min = max(170, target_v - 40)
             v_max = 255
 
             w_tuning = self.win_tuning
             cv2.setTrackbarPos("Track Bg (0:Blk, 1:Wht)", w_tuning, 0)
-            cv2.setTrackbarPos("Lane Color Min", w_tuning, h_min)
-            cv2.setTrackbarPos("Lane Color Max", w_tuning, h_max)
-            cv2.setTrackbarPos("Lane Vivid Min", w_tuning, s_min)
-            cv2.setTrackbarPos("Lane Vivid Max", w_tuning, s_max)
-            cv2.setTrackbarPos("Lane Light Min", w_tuning, v_min)
-            cv2.setTrackbarPos("Lane Light Max", w_tuning, v_max)
-            
+            cv2.setTrackbarPos("Lane Color Min",  w_tuning, h_min)
+            cv2.setTrackbarPos("Lane Color Max",  w_tuning, h_max)
+            cv2.setTrackbarPos("Lane Vivid Min",  w_tuning, s_min)
+            cv2.setTrackbarPos("Lane Vivid Max",  w_tuning, s_max)
+            cv2.setTrackbarPos("Lane Light Min",  w_tuning, v_min)
+            cv2.setTrackbarPos("Lane Light Max",  w_tuning, v_max)
+
             self.auto_hsv_lower = np.array([h_min, s_min, v_min])
             self.auto_hsv_upper = np.array([h_max, s_max, v_max])
             self.is_color_calibrated = True
 
-            path = "trackbar_settings.json"
-            data = {}
-            if os.path.exists(path):
-                try:
-                    with open(path, "r") as f:
-                        data = json.load(f)
-                except Exception:
-                    pass
-
-            data["Track Bg (0:Blk, 1:Wht)"] = 0
-            data["Lane Color Min"] = h_min
-            data["Lane Color Max"] = h_max
-            data["Lane Vivid Min"] = s_min
-            data["Lane Vivid Max"] = s_max
-            data["Lane Light Min"] = v_min
-            data["Lane Light Max"] = v_max
-
-            with open(path, "w") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-
-            print(f"[INFO] 🎯 흰색 차선 인식 완료! (색상값만 업데이트됨: V_min={v_min}, S_max={s_max})")
+            # ✅ JSON 저장 코드 완전 제거 (기존 14줄 삭제)
+            # → [P] 키(save_trackbars)로만 저장하도록 역할 분리
+            print(f"[INFO] 🎯 자동 색상 보정 완료 (트랙바만 업데이트, V_min={v_min}, S_max={s_max})")
+            print(f"[INFO] 설정을 유지하려면 [P] 키로 저장하세요")
             return True
         return False
+
 
     def draw_bar(self, img, x, y, width, height, value, min_val, max_val, color, center_zero=False):
         """UI에 실시간 변동 바(Bar)를 그려주는 헬퍼 함수"""
