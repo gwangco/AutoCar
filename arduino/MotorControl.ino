@@ -38,7 +38,7 @@ volatile long cur_pos = 0;
 volatile int v_bat_j = 0, v_bat_m = 0;
 
 // PID 파라미터 (대회용으로 튜닝 필요)
-float Ks = 70.0, Kv = 0.0425, Kp = 0.035, Ki = 0.0003, Kd = 0.1;
+float Ks = 110.0, Kv = 0.0425, Kp = 0.035, Ki = 0.0003, Kd = 0.1;
 float err_int = 0, prev_err = 0;
 
 RPI_PICO_Timer ITimer0(0);
