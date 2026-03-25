@@ -17,11 +17,6 @@ class DriverDashboardHorizon(Node):
     def __init__(self):
         super().__init__('driver_dashboard_horizon')
 
-        # ────────────── [성능 최적화] 디버그 창 표시 여부 ──────────────
-        # True: 모든 창 표시 (튜닝/개발 모드)
-        # False: 메인 대시보드만 표시 (경기 모드, 프레임 최적화)
-        self.SHOW_DEBUG_WINDOWS = False
-
         # ────────────── 실제 경기 규정 치수 (mm 단위) ──────────────
         self.REAL_LANE_WIDTH_MM    = 450.0          # 규정에 따른 1차로 폭
         self.REAL_BOUNDARY_WIDTH   = 50.0           # 노란색 경계선 폭
@@ -87,10 +82,11 @@ class DriverDashboardHorizon(Node):
         self.best_center_far = None
         self.alpha = 0.60
         self.learned_lane_width_mm = None          
+        self.locked_lane_x = None                  # ① 현재 추종 차선 중심 X (픽셀). None이면 첫 프레임에 화면 중앙으로 초기화
         
         self.miss_center_near = 0
         self.miss_center_far = 0
-        self.center_miss_limit = 30
+        self.center_miss_limit = 12
         self.prev_status_near = "NONE"
         self.prev_status_far = "NONE"
 
@@ -120,8 +116,8 @@ class DriverDashboardHorizon(Node):
         self.arduino_bat_m   = 0
 
        # (수정 후 코드)
-        self.KICKSTART_SPEED    = 0     # 🚀 2000에서 0으로 변경! (강제 급발진 삭제)
-        self.KICKSTART_DURATION = 0.0   # 🚀 0.15에서 0.0으로 변경!
+        self.KICKSTART_SPEED    = 800     # 🚀 2000에서 0으로 변경! (강제 급발진 삭제)
+        self.KICKSTART_DURATION = 0.15   # 🚀 0.15에서 0.0으로 변경!
         self.DEAD_ZONE          = 0.0
         self._kickstart_until   = 0.0
         self._prev_target_v     = 0
@@ -136,13 +132,8 @@ class DriverDashboardHorizon(Node):
         # [추가] 조향각 Slew Rate Limiter를 위한 이전 프레임 각도 저장 변수
         self.prev_servo_angle = 90.0
 
-        # ── [교수님 지시] 차선 추종 lr 변수 ──────────────────────────────────
-        # 시작 시 지정: 0 = 왼쪽 차선, 1 = 오른쪽 차선
-        # 정상 주행: 양쪽 감지 → 진짜 중앙 주행 (lr 무관)
-        # 이탈 복귀: lr 값으로 복귀 방향 결정 (가상 중앙선 생성 ❌)
-        self.current_lane_side = 1   # 기본값: 오른쪽 (1=RIGHT, 0=LEFT)
-        self.is_lane_lost = False    # 차선 이탈 상태 플래그
-        self.global_lane_state = "AUTO"  # 표시용
+        # [추가] 차선 추종 상태 관리를 위한 글로벌 변수 (기본값: 오른쪽 차선 고정)
+        self.global_lane_state = "RIGHT_LOCK"
 
         self.pub_cmd = self.create_publisher(Int32MultiArray, 'vehicle_cmd', 10)
         self.sub_status = self.create_subscription(
@@ -158,11 +149,27 @@ class DriverDashboardHorizon(Node):
         self.win_motor = "Set 3: Motor Control"
         self.win_info = "Status & Telemetry Dashboard" 
         self.win_mask = "Color Filter Mask (Debug)"
-        self.win_lidar_radar = "LiDAR ROI Radar" 
+        self.win_lidar_radar = "LiDAR ROI Radar"
 
-        # [필수] 메인 대시보드 & 트랙바 창 (항상 생성)
+        # 숫자키로 토글 가능한 창 목록 (트랙바 창은 닫으면 getTrackbarPos 에러 → 제외)
+        # 키: 2=Original  3=Mask  4=Info  5=LiDAR
+        self.win_visible = {
+            self.win_original:    True,   # 2
+            self.win_mask:        True,   # 3
+            self.win_info:        True,   # 4
+            self.win_lidar_radar: True,   # 5
+        }
+        self._toggle_keys = {
+            ord('2'): self.win_original,
+            ord('3'): self.win_mask,
+            ord('4'): self.win_info,
+            ord('5'): self.win_lidar_radar,
+        }
+
         cv2.namedWindow(self.win_dashboard, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_dashboard, 1280, 720)
+        cv2.namedWindow(self.win_original, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(self.win_original, 640, 480)
         cv2.namedWindow(self.win_tuning, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_tuning, 520, 600)
         cv2.namedWindow(self.win_set_cam, cv2.WINDOW_NORMAL)
@@ -171,17 +178,12 @@ class DriverDashboardHorizon(Node):
         cv2.resizeWindow(self.win_set_lidar, 450, 260)
         cv2.namedWindow(self.win_motor, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_motor, 450, 180)
-
-        # [선택] 디버그 창 (SHOW_DEBUG_WINDOWS = True 시에만 생성)
-        if self.SHOW_DEBUG_WINDOWS:
-            cv2.namedWindow(self.win_original, cv2.WINDOW_NORMAL)
-            cv2.resizeWindow(self.win_original, 640, 480)
-            cv2.namedWindow(self.win_info, cv2.WINDOW_NORMAL)
-            cv2.resizeWindow(self.win_info, 600, 850)
-            cv2.namedWindow(self.win_mask, cv2.WINDOW_NORMAL)
-            cv2.resizeWindow(self.win_mask, 640, 360)
-            cv2.namedWindow(self.win_lidar_radar, cv2.WINDOW_NORMAL)
-            cv2.resizeWindow(self.win_lidar_radar, 400, 400)
+        cv2.namedWindow(self.win_info, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(self.win_info, 600, 850) 
+        cv2.namedWindow(self.win_mask, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(self.win_mask, 640, 360)
+        cv2.namedWindow(self.win_lidar_radar, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(self.win_lidar_radar, 400, 400)
 
         self.clicked_point = None
         cv2.setMouseCallback(self.win_dashboard, self.mouse_callback_event)
@@ -191,13 +193,24 @@ class DriverDashboardHorizon(Node):
         self.ui_params = {}
 
         # 🌟 자동 차선(흰색) 색상 인식용 글로벌 변수
-        self.is_color_calibrated = os.path.exists("trackbar_settings.json")   
+        self.is_color_calibrated = False   
         self.auto_hsv_lower = None         
         self.auto_hsv_upper = None         
 
     def mouse_callback_event(self, event, x, y, flags, param):
         if event == cv2.EVENT_LBUTTONDOWN:
             self.clicked_point = (x, y)
+
+    def _toggle_window(self, win_name: str):
+        """창 하나를 열거나 닫고 현재 상태를 출력한다."""
+        self.win_visible[win_name] = not self.win_visible[win_name]
+        state = "ON " if self.win_visible[win_name] else "OFF"
+        print(f"[WIN] {state} | {win_name}")
+        if not self.win_visible[win_name]:
+            try:
+                cv2.destroyWindow(win_name)
+            except Exception:
+                pass
 
     def init_trackbars(self):
         w_tuning = self.win_tuning
@@ -223,7 +236,6 @@ class DriverDashboardHorizon(Node):
 
         cv2.createTrackbar("Alpha Gain x1000", w_tuning, 20, 2000, lambda x: None)
         cv2.createTrackbar("Beta Gain x1000",  w_tuning, 500, 2000, lambda x: None)
-        cv2.createTrackbar("Gamma Gain x1000", w_tuning,   0, 10000, lambda x: None)  # 2차 곡률 항 게인
 
         w1 = self.win_set_cam
         cv2.createTrackbar("Use Undistort", w1, 1, 1, lambda x: None)
@@ -301,7 +313,6 @@ class DriverDashboardHorizon(Node):
 
                 "alpha_gain": cv2.getTrackbarPos("Alpha Gain x1000", w_tuning) / 1000.0,
                 "beta_gain":  cv2.getTrackbarPos("Beta Gain x1000",  w_tuning) / 1000.0,
-                "gamma_gain": cv2.getTrackbarPos("Gamma Gain x1000", w_tuning) / 1000.0,
 
                 "base_speed":       cv2.getTrackbarPos("Base Speed x100 (0=STOP)", w_motor) * 100,
                 "servo_gain":       cv2.getTrackbarPos("Servo Gain x100",          w_motor) / 100.0,
@@ -476,47 +487,30 @@ class DriverDashboardHorizon(Node):
         return smoothed_fit, 0
 
     def _trackbar_map(self):
-        w_t = self.win_tuning     # "Lane Tuning Panel"
-        w1  = self.win_set_cam    # "Set 1: Camera & BEV"
-        wl  = self.win_set_lidar  # "Set 2B: Lidar"
-        wm  = self.win_motor      # "Set 3: Motor Control"
+        w_t = self.win_tuning
+        w1  = self.win_set_cam
+        wl  = self.win_set_lidar
+        wm  = self.win_motor
         return {
-            "Track Bg (0:Blk, 1:Wht)":           w_t,
+            "Track Bg (0:Blk, 1:Wht)":          w_t,
             "Track Mode (0:A,1:L,2:R,3:Direct)": w_t,
             "Center Offset (500=0)":              w_t,
-
-            # ✅ 아래 6개 모두 반드시 w_t (win_tuning) 이어야 함
-            "Lane Color Min":  w_t,
-            "Lane Color Max":  w_t,
-            "Lane Vivid Min":  w_t,
-            "Lane Vivid Max":  w_t,   # ← 여기가 w1 또는 누락되어 있었음
-            "Lane Light Min":  w_t,
-            "Lane Light Max":  w_t,
-
-            "Sliding Windows":    w_t,
-            "Window Margin":      w_t,
-            "Lane Width Init":    w_t,
-            "Split Y (Near/Far)": w_t,
-            "Max Fit Dist Y":     w_t,
-            "Cut Horizon Y":      w_t,
-            "Alpha Gain x1000":   w_t,
-            "Beta Gain x1000":    w_t,
-            "Gamma Gain x1000":   w_t,   # ← 이전에 수정한 항목
-
-            "Use Undistort":  w1, "Cam Center X":    w1, "Cam Center Y": w1,
-            "FOV Omega":      w1, "FOV Zoom":        w1, "Center X Offset": w1,
-            "View Top W":     w1, "View Btm W":      w1,
-            "View Top Y":     w1, "View Btm Y":      w1,
-
-            "Use Lidar":   wl, "Lidar Zoom":   wl,
-            "Lidar Move X": wl, "Lidar Move Y": wl,
-            "Warn Dist":   wl, "Warn Width":   wl, "Lidar Flip": wl,
-
-            "Base Speed x100 (0=STOP)": wm, "Servo Gain x100":    wm,
-            "Curve Speed Drop %":       wm, "Dead Zone x100":     wm,
-            "Servo Trim (100=center)":  wm,
+            "Lane Color Min":   w_t, "Lane Color Max":   w_t,
+            "Lane Vivid Min":   w_t, "Lane Vivid Max":   w_t,
+            "Lane Light Min":   w_t, "Lane Light Max":   w_t,
+            "Sliding Windows":  w_t, "Window Margin":    w_t,
+            "Lane Width Init":  w_t,
+            "Split Y (Near/Far)": w_t, "Max Fit Dist Y": w_t, "Cut Horizon Y": w_t,
+            "Alpha Gain x1000": w_t, "Beta Gain x1000":  w_t,
+            "Use Undistort": w1, "Cam Center X": w1, "Cam Center Y": w1,
+            "FOV Omega": w1, "FOV Zoom": w1, "Center X Offset": w1,
+            "View Top W": w1, "View Btm W": w1, "View Top Y": w1, "View Btm Y": w1,
+            "Use Lidar": wl, "Lidar Zoom": wl, "Lidar Move X": wl, "Lidar Move Y": wl,
+            "Warn Dist": wl, "Warn Width": wl, "Lidar Flip": wl,
+            "Base Speed x100 (0=STOP)": wm, "Servo Gain x100": wm,
+            "Curve Speed Drop %": wm, "Dead Zone x100": wm,
+            "Servo Trim (100=center)": wm,
         }
-
 
     def save_trackbars(self, path="trackbar_settings.json"):
         data = {}
@@ -577,42 +571,62 @@ class DriverDashboardHorizon(Node):
     def auto_extract_white_lane_color(self, proc_view):
         hsv = cv2.cvtColor(proc_view, cv2.COLOR_BGR2HSV)
         h_img, w_img = hsv.shape[:2]
+
         roi_y_start = int(h_img * 0.6)
         roi = hsv[roi_y_start:h_img, :]
         v_channel = roi[:, :, 2]
+        
         threshold_val = np.percentile(v_channel, 95)
         mask = v_channel >= threshold_val
 
         if np.sum(mask) > 50:
+            target_h = int(np.median(roi[:, :, 0][mask]))
             target_s = int(np.median(roi[:, :, 1][mask]))
             target_v = int(np.median(roi[:, :, 2][mask]))
 
-            h_min, h_max = 0, 179
+            h_min = 0
+            h_max = 179
             s_min = 0
             s_max = min(60, target_s + 40)
-            v_min = max(170, target_v - 40)
+            v_min = max(170, target_v - 40) 
             v_max = 255
 
             w_tuning = self.win_tuning
             cv2.setTrackbarPos("Track Bg (0:Blk, 1:Wht)", w_tuning, 0)
-            cv2.setTrackbarPos("Lane Color Min",  w_tuning, h_min)
-            cv2.setTrackbarPos("Lane Color Max",  w_tuning, h_max)
-            cv2.setTrackbarPos("Lane Vivid Min",  w_tuning, s_min)
-            cv2.setTrackbarPos("Lane Vivid Max",  w_tuning, s_max)
-            cv2.setTrackbarPos("Lane Light Min",  w_tuning, v_min)
-            cv2.setTrackbarPos("Lane Light Max",  w_tuning, v_max)
-
+            cv2.setTrackbarPos("Lane Color Min", w_tuning, h_min)
+            cv2.setTrackbarPos("Lane Color Max", w_tuning, h_max)
+            cv2.setTrackbarPos("Lane Vivid Min", w_tuning, s_min)
+            cv2.setTrackbarPos("Lane Vivid Max", w_tuning, s_max)
+            cv2.setTrackbarPos("Lane Light Min", w_tuning, v_min)
+            cv2.setTrackbarPos("Lane Light Max", w_tuning, v_max)
+            
             self.auto_hsv_lower = np.array([h_min, s_min, v_min])
             self.auto_hsv_upper = np.array([h_max, s_max, v_max])
             self.is_color_calibrated = True
 
-            # ✅ JSON 저장 코드 완전 제거 (기존 14줄 삭제)
-            # → [P] 키(save_trackbars)로만 저장하도록 역할 분리
-            print(f"[INFO] 🎯 자동 색상 보정 완료 (트랙바만 업데이트, V_min={v_min}, S_max={s_max})")
-            print(f"[INFO] 설정을 유지하려면 [P] 키로 저장하세요")
+            path = "trackbar_settings.json"
+            data = {}
+            if os.path.exists(path):
+                try:
+                    with open(path, "r") as f:
+                        data = json.load(f)
+                except Exception:
+                    pass
+
+            data["Track Bg (0:Blk, 1:Wht)"] = 0
+            data["Lane Color Min"] = h_min
+            data["Lane Color Max"] = h_max
+            data["Lane Vivid Min"] = s_min
+            data["Lane Vivid Max"] = s_max
+            data["Lane Light Min"] = v_min
+            data["Lane Light Max"] = v_max
+
+            with open(path, "w") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+
+            print(f"[INFO] 🎯 흰색 차선 인식 완료! (색상값만 업데이트됨: V_min={v_min}, S_max={s_max})")
             return True
         return False
-
 
     def draw_bar(self, img, x, y, width, height, value, min_val, max_val, color, center_zero=False):
         """UI에 실시간 변동 바(Bar)를 그려주는 헬퍼 함수"""
@@ -655,9 +669,13 @@ class DriverDashboardHorizon(Node):
             if not self.ui_params: continue
             up = self.ui_params
 
-            # [수정] 카메라 중앙 기준 가장 가까운 차선 자동 추종 모드
-            # current_lane_side는 매 프레임 차선 감지 결과에 따라 자동 결정됨
-            self.global_lane_state = "NEAREST"
+            # [수정] UI에서 받은 값을 글로벌 상태로 맵핑 (차선 고정 로직 강제화)
+            if up["track_mode"] == 2:
+                self.global_lane_state = "RIGHT_LOCK"
+            elif up["track_mode"] == 1:
+                self.global_lane_state = "LEFT_LOCK"
+            else:
+                self.global_lane_state = "AUTO"
 
             # =========================================================
             # 🚀 LiDAR 장애물 감지 로직
@@ -667,10 +685,15 @@ class DriverDashboardHorizon(Node):
             self.obstacle_side = "NONE"
 
             if scan_data is not None and up["use_lidar"]:
-                # ── LiDAR 포인트 처리 (장애물 감지 로직 - 항상 실행) ──
+                lidar_img_size = 600
+                lidar_canvas = np.zeros((lidar_img_size, lidar_img_size, 3), dtype=np.uint8)
+                
                 lidar_scale = up["lidar_zoom"] * 100 
                 roi_front = up["warn_dist"]
                 roi_side = up["warn_width"]
+                
+                cx = lidar_img_size // 2 + int(up["lidar_move_x"])
+                cy = lidar_img_size // 2 + 100 + int(up["lidar_move_y"])
 
                 ranges = np.array(scan_data.ranges)
                 angles = np.arange(scan_data.angle_min, scan_data.angle_max, scan_data.angle_increment)
@@ -689,7 +712,17 @@ class DriverDashboardHorizon(Node):
                 x_points = r * np.cos(final_theta)
                 y_points = r * np.sin(final_theta)
 
-                in_roi = (x_points > 0) & (x_points < roi_front) & (np.abs(y_points) < roi_side)
+                u_all = (cx - y_points * lidar_scale).astype(np.int32)
+                v_all = (cy - x_points * lidar_scale).astype(np.int32)
+
+                in_roi  = (x_points > 0) & (x_points < roi_front) & (np.abs(y_points) < roi_side)
+                out_roi = ~in_roi
+
+                safe_mask = out_roi & (u_all >= 0) & (u_all < lidar_img_size) & (v_all >= 0) & (v_all < lidar_img_size)
+                lidar_canvas[v_all[safe_mask], u_all[safe_mask]] = (0, 255, 0)
+
+                danger_mask = in_roi & (u_all >= 0) & (u_all < lidar_img_size) & (v_all >= 0) & (v_all < lidar_img_size)
+                lidar_canvas[v_all[danger_mask], u_all[danger_mask]] = (0, 0, 255)
 
                 if np.any(in_roi):
                     self.lidar_detected = True
@@ -701,41 +734,25 @@ class DriverDashboardHorizon(Node):
                     elif nearest_y < -0.05: self.obstacle_side = "RIGHT"
                     else:                   self.obstacle_side = "CENTER"
 
-                # ── LiDAR 레이더 시각화 (디버그 모드에서만 실행) ──
-                if self.SHOW_DEBUG_WINDOWS:
-                    lidar_img_size = 600
-                    lidar_canvas = np.zeros((lidar_img_size, lidar_img_size, 3), dtype=np.uint8)
-                    cx = lidar_img_size // 2 + int(up["lidar_move_x"])
-                    cy = lidar_img_size // 2 + 100 + int(up["lidar_move_y"])
-
-                    u_all = (cx - y_points * lidar_scale).astype(np.int32)
-                    v_all = (cy - x_points * lidar_scale).astype(np.int32)
-
-                    out_roi = ~in_roi
-                    safe_mask = out_roi & (u_all >= 0) & (u_all < lidar_img_size) & (v_all >= 0) & (v_all < lidar_img_size)
-                    lidar_canvas[v_all[safe_mask], u_all[safe_mask]] = (0, 255, 0)
-
-                    danger_mask = in_roi & (u_all >= 0) & (u_all < lidar_img_size) & (v_all >= 0) & (v_all < lidar_img_size)
-                    lidar_canvas[v_all[danger_mask], u_all[danger_mask]] = (0, 0, 255)
-
-                    box_x1 = cx - int(roi_side * lidar_scale)
-                    box_x2 = cx + int(roi_side * lidar_scale)
-                    box_y1 = cy - int(roi_front * lidar_scale)
-                    box_y2 = cy 
-                    
-                    box_color = (0, 0, 255) if self.lidar_detected else (255, 255, 0)
-                    cv2.rectangle(lidar_canvas, (box_x1, box_y1), (box_x2, box_y2), box_color, 2)
-                    
-                    if self.lidar_detected:
-                        dist_cm = self.lidar_min_distance * 100 
-                        status_text = f"DIST: {dist_cm:.1f} cm"
-                        cv2.putText(lidar_canvas, status_text, (cx - 100, cy + 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
-                        cv2.putText(lidar_canvas, f"SIDE: {self.obstacle_side}", (cx - 100, cy + 80), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
-                    else:
-                        cv2.putText(lidar_canvas, "SAFE ZONE", (cx - 100, cy + 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 0), 2)
-                    
-                    cv2.circle(lidar_canvas, (cx, cy), 8, (255, 255, 255), -1)
-                    cv2.circle(lidar_canvas, (cx, cy-15), 4, (0, 0, 255), -1) 
+                box_x1 = cx - int(roi_side * lidar_scale)
+                box_x2 = cx + int(roi_side * lidar_scale)
+                box_y1 = cy - int(roi_front * lidar_scale)
+                box_y2 = cy 
+                
+                box_color = (0, 0, 255) if self.lidar_detected else (255, 255, 0)
+                cv2.rectangle(lidar_canvas, (box_x1, box_y1), (box_x2, box_y2), box_color, 2)
+                
+                if self.lidar_detected:
+                    dist_cm = self.lidar_min_distance * 100 
+                    status_text = f"DIST: {dist_cm:.1f} cm"
+                    cv2.putText(lidar_canvas, status_text, (cx - 100, cy + 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
+                    cv2.putText(lidar_canvas, f"SIDE: {self.obstacle_side}", (cx - 100, cy + 80), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+                else:
+                    cv2.putText(lidar_canvas, "SAFE ZONE", (cx - 100, cy + 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 0), 2)
+                
+                cv2.circle(lidar_canvas, (cx, cy), 8, (255, 255, 255), -1)
+                cv2.circle(lidar_canvas, (cx, cy-15), 4, (0, 0, 255), -1) 
+                if self.win_visible.get(self.win_lidar_radar, True):
                     cv2.imshow(self.win_lidar_radar, lidar_canvas)
 
             # =========================================================
@@ -746,10 +763,16 @@ class DriverDashboardHorizon(Node):
                 if self.avoidance_state == "NORMAL":
                     self.avoidance_state = "CHANGING_LANE"
                     self.avoidance_timer = current_time
+                    lane_shift_px = self.REAL_LANE_WIDTH_MM * self.proc_PX_PER_MM
                     if self.obstacle_side == "RIGHT" or self.obstacle_side == "CENTER":
                         self.target_offset_mm = -self.REAL_LANE_WIDTH_MM
+                        # ① 차선 변경 시점에만 locked_lane_x 갱신 (피드백 아닌 이벤트 방식)
+                        self.locked_lane_x = float(np.clip(
+                            self.locked_lane_x - lane_shift_px, 0, self.proc_w - 1))
                     else:
                         self.target_offset_mm = self.REAL_LANE_WIDTH_MM
+                        self.locked_lane_x = float(np.clip(
+                            self.locked_lane_x + lane_shift_px, 0, self.proc_w - 1))
             
             if self.avoidance_state == "CHANGING_LANE":
                 if current_time - self.avoidance_timer > 3.0: 
@@ -781,6 +804,10 @@ class DriverDashboardHorizon(Node):
 
             if self.learned_lane_width_mm is None:
                 self.learned_lane_width_mm = (up["lane_width_init_px"] * self.proc_scale) * self.proc_MM_PER_PX
+
+            # ① locked_lane_x 첫 프레임 초기화 — 화면 중앙에서 출발
+            if self.locked_lane_x is None:
+                self.locked_lane_x = float(self.proc_w / 2.0)
 
             fov_params = (w, h, up["cx_cam"], up["cy_cam"], up["omega"], up["zoom"])
             if up["use_undistort"]:
@@ -850,12 +877,6 @@ class DriverDashboardHorizon(Node):
             else:
                 # 흰색 차선을 찾는 로직 (검은 바닥과 맞닿은 흰색만 인식)
                 white_mask = cv2.inRange(hsv, up["hsv_lower"], up["hsv_upper"])
-
-                # ✅ 노란선 명시적 제외 (Hue 15~35, 채도 80 이상)
-                yellow_lower = np.array([15,  80,  80])
-                yellow_upper = np.array([35, 255, 255])
-                yellow_mask  = cv2.inRange(hsv, yellow_lower, yellow_upper)
-                white_mask   = cv2.bitwise_and(white_mask, cv2.bitwise_not(yellow_mask))
                 
                 # 명도 120 이하의 어두운 영역을 검은색 바닥으로 간주
                 lower_black_floor = np.array([0, 0, 0])
@@ -869,9 +890,7 @@ class DriverDashboardHorizon(Node):
                 # 흰색이면서, 검은 바닥 영역 안에 위치한 픽셀만 남김 (허공이나 벽의 밝은색 배제)
                 binary_mask = cv2.bitwise_and(white_mask, black_dilated)
 
-            # color_extracted: 마스크 디버그 창 표시 시에만 연산
-            if self.SHOW_DEBUG_WINDOWS:
-                color_extracted = cv2.bitwise_and(proc_view, proc_view, mask=binary_mask)
+            color_extracted = cv2.bitwise_and(proc_view, proc_view, mask=binary_mask)
 
             kernel = np.ones((3, 3), np.uint8) 
             binary_mask = cv2.morphologyEx(binary_mask, cv2.MORPH_OPEN, kernel)
@@ -958,8 +977,8 @@ class DriverDashboardHorizon(Node):
                                 filtered_peaks.append(p)
                     
                     if len(filtered_peaks) > 0:
-                        mid_x = self.proc_w / 2.0
-                        best_x_base = min(filtered_peaks, key=lambda x: abs(x - mid_x))
+                        # ④ 가장 높은 피크가 아닌 locked_lane_x에 가장 가까운 피크 선택
+                        best_x_base = min(filtered_peaks, key=lambda p: abs(p - self.locked_lane_x))
                         
                         current_x = float(best_x_base)
                         nwindows = int(up["nwindows"])
@@ -1025,8 +1044,46 @@ class DriverDashboardHorizon(Node):
                 histogram = np.sum(binary_warped[scan_start:, :], axis=0)
                 midpoint = int(histogram.shape[0] // 2)
 
-                leftx_base = int(np.argmax(histogram[:midpoint]))
-                rightx_base = int(np.argmax(histogram[midpoint:]) + midpoint)
+                # ④ histogram 피크 추출 후 locked_lane_x에 가장 가까운 피크 선택
+                _h_threshold = np.max(histogram) * 0.15 if np.max(histogram) > 0 else 1
+                _all_peaks = [i for i in range(1, len(histogram) - 1)
+                              if histogram[i] > _h_threshold
+                              and histogram[i] >= histogram[i - 1]
+                              and histogram[i] >= histogram[i + 1]]
+                # 인접 피크 병합 (최소 거리 150px)
+                _filtered = []
+                for p in _all_peaks:
+                    if not _filtered:
+                        _filtered.append(p)
+                    elif p - _filtered[-1] < 150:
+                        if histogram[p] > histogram[_filtered[-1]]:
+                            _filtered[-1] = p
+                    else:
+                        _filtered.append(p)
+
+                if self.global_lane_state == "RIGHT_LOCK":
+                    # 오른쪽 절반 피크 중 locked_lane_x에 가장 가까운 것
+                    _right_peaks = [p for p in _filtered if p >= midpoint]
+                    rightx_base = int(min(_right_peaks, key=lambda p: abs(p - self.locked_lane_x))
+                                      if _right_peaks else np.argmax(histogram[midpoint:]) + midpoint)
+                    leftx_base  = int(rightx_base - self.learned_lane_width_mm * self.proc_PX_PER_MM)
+                elif self.global_lane_state == "LEFT_LOCK":
+                    # 왼쪽 절반 피크 중 locked_lane_x에 가장 가까운 것
+                    _left_peaks = [p for p in _filtered if p < midpoint]
+                    leftx_base  = int(min(_left_peaks, key=lambda p: abs(p - self.locked_lane_x))
+                                      if _left_peaks else np.argmax(histogram[:midpoint]))
+                    rightx_base = int(leftx_base + self.learned_lane_width_mm * self.proc_PX_PER_MM)
+                else:
+                    # AUTO: locked_lane_x에 가장 가까운 피크를 중심으로 좌우 분리
+                    if _filtered:
+                        _center = min(_filtered, key=lambda p: abs(p - self.locked_lane_x))
+                        _left_peaks  = [p for p in _filtered if p < _center]
+                        _right_peaks = [p for p in _filtered if p > _center]
+                        leftx_base  = int(_left_peaks[-1]  if _left_peaks  else np.argmax(histogram[:midpoint]))
+                        rightx_base = int(_right_peaks[0]  if _right_peaks else np.argmax(histogram[midpoint:]) + midpoint)
+                    else:
+                        leftx_base  = int(np.argmax(histogram[:midpoint]))
+                        rightx_base = int(np.argmax(histogram[midpoint:]) + midpoint)
 
                 nwindows = int(up["nwindows"])
                 window_height = int((self.proc_h - fit_limit_y) // max(1, nwindows))
@@ -1118,20 +1175,14 @@ class DriverDashboardHorizon(Node):
                 valid_l_far, l_fit_far = self.check_valid_lane(mask_l_far, lefty, leftx, min_pts=50, min_y_spread=40, max_curve=0.05, max_y_gap=45.0)
                 valid_r_far, r_fit_far = self.check_valid_lane(mask_r_far, righty, rightx, min_pts=50, min_y_spread=40, max_curve=0.05, max_y_gap=45.0)
 
-                # ════════════════════════════════════════════════════════════════
-                # [교수님 지시] 올바른 차선 추종 로직
-                # ★ 원칙:
-                #   1. 정상 주행 - 양쪽 차선 모두 감지:
-                #      → 두 차선의 진짜 중앙으로 주행 (가상선 없음)
-                #   2. 차선 이탈 복귀 - 단일/양쪽 차선 감지:
-                #      → 차선 1개만 보이면: 그 차선 방향으로 직접 복귀
-                #      → 차선 2개 보이면: current_lane_side(lr) 값으로 결정
-                #      ★ stable_offset_refit() 가상 중앙 생성 ❌
-                # ════════════════════════════════════════════════════════════════
+                if self.global_lane_state == "RIGHT_LOCK":
+                    if valid_r_near: valid_l_near = False 
+                    if valid_r_far:  valid_l_far = False
+                elif self.global_lane_state == "LEFT_LOCK":
+                    if valid_l_near: valid_r_near = False 
+                    if valid_l_far:  valid_r_far = False
 
-                # ── NEAR 구간 ─────────────────────────────────────────────────
                 if valid_l_near and valid_r_near:
-                    # ✅ 양쪽 차선 감지 → track_mode(lr) 기반 목표 차선으로 주행
                     y_mid = float((split_y + (self.proc_h - 1)) / 2.0)
                     l_x_mid = self.eval_poly(l_fit_near, y_mid)
                     r_x_mid = self.eval_poly(r_fit_near, y_mid)
@@ -1140,71 +1191,39 @@ class DriverDashboardHorizon(Node):
                     if 300.0 < detected_width_mm < 600.0:
                         self.learned_lane_width_mm = 0.95 * self.learned_lane_width_mm + 0.05 * detected_width_mm
 
-                    # [핵심] 카메라 중앙(proc_w/2)에 가장 가까운 차선을 자동 선택
-                    cam_center_x = self.proc_w / 2.0
-                    l_dist_near  = abs(l_x_mid - cam_center_x)
-                    r_dist_near  = abs(r_x_mid - cam_center_x)
-                    if r_dist_near <= l_dist_near:
-                        center_fit_near = r_fit_near
-                        status_near = "BOTH → NEAREST(R)"
-                        self.current_lane_side = 1
-                    else:
-                        center_fit_near = l_fit_near
-                        status_near = "BOTH → NEAREST(L)"
-                        self.current_lane_side = 0
+                if valid_l_near and valid_r_near:
+                    center_fit_near = (l_fit_near + r_fit_near) / 2.0
+                    status_near = "BOTH"
                     y0_near, y1_near = float(split_y), float(self.proc_h - 1)
-                    self.is_lane_lost = False
+                elif valid_l_near:
+                    y0 = float(np.min(lefty[mask_l_near]))
+                    y1 = float(np.max(lefty[mask_l_near]))
+                    d_px = self.learned_lane_width_mm * self.proc_PX_PER_MM / 2.0
+                    center_fit_near, y0_near, y1_near = self.stable_offset_refit(l_fit_near, y0, y1, d_px, sign=+1)
+                    status_near = "LEFT ONLY"
+                elif valid_r_near:
+                    y0 = float(np.min(righty[mask_r_near]))
+                    y1 = float(np.max(righty[mask_r_near]))
+                    d_px = self.learned_lane_width_mm * self.proc_PX_PER_MM / 2.0
+                    center_fit_near, y0_near, y1_near = self.stable_offset_refit(r_fit_near, y0, y1, d_px, sign=-1)
+                    status_near = "RIGHT ONLY"
 
-                elif valid_r_near and not valid_l_near:
-                    # ⚠️ 오른쪽 하나만 감지 → 오른쪽 방향으로 직접 복귀
-                    self.is_lane_lost = True
-                    center_fit_near = r_fit_near
-                    y_pts = righty[mask_r_near]
-                    y0_near = float(np.min(y_pts)) if len(y_pts) > 0 else float(split_y)
-                    y1_near = float(np.max(y_pts)) if len(y_pts) > 0 else float(self.proc_h - 1)
-                    status_near = "RECOVERY RIGHT (1-lane)"
-
-                elif valid_l_near and not valid_r_near:
-                    # ⚠️ 왼쪽 하나만 감지 → 왼쪽 방향으로 직접 복귀
-                    self.is_lane_lost = True
-                    center_fit_near = l_fit_near
-                    y_pts = lefty[mask_l_near]
-                    y0_near = float(np.min(y_pts)) if len(y_pts) > 0 else float(split_y)
-                    y1_near = float(np.max(y_pts)) if len(y_pts) > 0 else float(self.proc_h - 1)
-                    status_near = "RECOVERY LEFT (1-lane)"
-
-                # ── FAR 구간 ──────────────────────────────────────────────────
                 if valid_l_far and valid_r_far:
-                    # ✅ 양쪽 차선 감지 → 카메라 중앙에 가장 가까운 차선 자동 선택
-                    y_mid_f     = float((fit_limit_y + split_y - 1) / 2.0)
-                    l_x_mid_f   = self.eval_poly(l_fit_far, y_mid_f)
-                    r_x_mid_f   = self.eval_poly(r_fit_far, y_mid_f)
-                    cam_cx_f    = self.proc_w / 2.0
-                    l_dist_far  = abs(l_x_mid_f - cam_cx_f)
-                    r_dist_far  = abs(r_x_mid_f - cam_cx_f)
-                    if r_dist_far <= l_dist_far:
-                        center_fit_far = r_fit_far
-                        status_far = "BOTH → NEAREST(R)"
-                    else:
-                        center_fit_far = l_fit_far
-                        status_far = "BOTH → NEAREST(L)"
+                    center_fit_far = (l_fit_far + r_fit_far) / 2.0
+                    status_far = "BOTH"
                     y0_far, y1_far = float(fit_limit_y), float(split_y - 1)
-
-                elif valid_r_far and not valid_l_far:
-                    # ⚠️ 오른쪽 하나 → 직접 오른쪽 복귀
-                    center_fit_far = r_fit_far
-                    y_pts_f = righty[mask_r_far]
-                    y0_far = float(np.min(y_pts_f)) if len(y_pts_f) > 0 else float(fit_limit_y)
-                    y1_far = float(np.max(y_pts_f)) if len(y_pts_f) > 0 else float(split_y - 1)
-                    status_far = "RECOVERY RIGHT (1-lane)"
-
-                elif valid_l_far and not valid_r_far:
-                    # ⚠️ 왼쪽 하나 → 직접 왼쪽 복귀
-                    center_fit_far = l_fit_far
-                    y_pts_f = lefty[mask_l_far]
-                    y0_far = float(np.min(y_pts_f)) if len(y_pts_f) > 0 else float(fit_limit_y)
-                    y1_far = float(np.max(y_pts_f)) if len(y_pts_f) > 0 else float(split_y - 1)
-                    status_far = "RECOVERY LEFT (1-lane)"
+                elif valid_l_far:
+                    y0 = float(np.min(lefty[mask_l_far]))
+                    y1 = float(np.max(lefty[mask_l_far]))
+                    d_px = self.learned_lane_width_mm * self.proc_PX_PER_MM / 2.0
+                    center_fit_far, y0_far, y1_far = self.stable_offset_refit(l_fit_far, y0, y1, d_px, sign=+1)
+                    status_far = "LEFT ONLY"
+                elif valid_r_far:
+                    y0 = float(np.min(righty[mask_r_far]))
+                    y1 = float(np.max(righty[mask_r_far]))
+                    d_px = self.learned_lane_width_mm * self.proc_PX_PER_MM / 2.0
+                    center_fit_far, y0_far, y1_far = self.stable_offset_refit(r_fit_far, y0, y1, d_px, sign=-1)
+                    status_far = "RIGHT ONLY"
 
                 if len(left_lane_inds) > 0: out_img[nonzeroy[left_lane_inds], nonzerox[left_lane_inds]] = [0, 0, 255]
                 if len(right_lane_inds) > 0: out_img[nonzeroy[right_lane_inds], nonzerox[right_lane_inds]] = [255, 0, 0]
@@ -1263,12 +1282,11 @@ class DriverDashboardHorizon(Node):
             lane_side_status    = "UNKNOWN"
             tracking_status     = "LOST LANE"
             
-            alpha_term = 0.0
-            beta_term  = 0.0
-            gamma_term = 0.0
+            alpha_term = 0.0 
+            beta_term = 0.0  
+
             alpha_gain = up.get("alpha_gain", 0.1)
             beta_gain  = up.get("beta_gain",  0.5)
-            gamma_gain = up.get("gamma_gain", 0.0)
             servo_trim = up.get("servo_trim",  0)
 
             if fit_to_use is not None:
@@ -1296,12 +1314,11 @@ class DriverDashboardHorizon(Node):
 
                 # 💡 힘(Force) 성분 분리 계산
                 alpha_term = C_err * alpha_gain
-                beta_term  = heading_error_deg * beta_gain
-                gamma_term = curve_a_val * gamma_gain          # 2차 항(곡률) 보정
-                raw_angle  = 90.0 + servo_trim + alpha_term - beta_term - gamma_term
+                beta_term = heading_error_deg * beta_gain
+                raw_angle = 90.0 + servo_trim + alpha_term - beta_term
 
                 # 💡 [추가] 조향각 Slew Rate Limiter (급격한 서보 회전 방지)
-                max_angle_change = 15.0 # 한 프레임당 최대 5도 제한
+                max_angle_change = 5.0 # 한 프레임당 최대 5도 제한
                 angle_diff = raw_angle - self.prev_servo_angle
                 angle_diff = np.clip(angle_diff, -max_angle_change, max_angle_change)
                 
@@ -1339,7 +1356,7 @@ class DriverDashboardHorizon(Node):
             elif effective_speed == 0:
                 target_v = 0                    
             elif fit_to_use is None:
-                target_v = effective_speed                      
+                target_v = 0                    
             else:
                 target_v = effective_speed
 
@@ -1347,118 +1364,116 @@ class DriverDashboardHorizon(Node):
                                      dead_zone=up.get("dead_zone", self.DEAD_ZONE))
 
             # =========================================================
-            # 🌟 [개선된 UI] 텔레메트리 대시보드 그리기 (디버그 모드에서만)
+            # 🌟 [개선된 UI] 텔레메트리 대시보드 그리기
             # =========================================================
-            if self.SHOW_DEBUG_WINDOWS:
-              ui_w, ui_h = 600, 850   
-              if self._ui_img.shape[0] != ui_h:
+            ui_w, ui_h = 600, 850   
+            if self._ui_img.shape[0] != ui_h:
                 self._ui_img = np.zeros((ui_h, ui_w, 3), dtype=np.uint8)
-              ui_img = self._ui_img
-              ui_img[:] = (25, 25, 30) 
+            ui_img = self._ui_img
+            ui_img[:] = (25, 25, 30) 
 
-              # --- 상단 상태바 ---
-              header_color = (0, 100, 0)
-              header_text = f"MODE: {self.global_lane_state} | [S]start [X]stop"
-              if self.avoidance_state != "NORMAL":
+            # --- 상단 상태바 ---
+            header_color = (0, 100, 0)
+            header_text = f"MODE: {self.global_lane_state} | [S]start [X]stop"
+            if self.avoidance_state != "NORMAL":
                 header_color = (0, 140, 255)
                 header_text = f"OVERTAKING: {self.avoidance_state} | Offset: {self.target_offset_mm}mm"
-              elif self.lidar_detected:
+            elif self.lidar_detected:
                 header_color = (0, 0, 255)
                 header_text = f"OBSTACLE AHEAD! Side: {self.obstacle_side} | Dist: {self.lidar_min_distance*100:.1f}cm"
-              elif self._start_mode:
+            elif self._start_mode:
                 header_color = (0, 180, 80)
                 elapsed  = time.time() - self._ramp_start_t
                 ramp_pct = min(100, int(elapsed / max(self.RAMP_DURATION, 0.01) * 100))
                 header_text = f"START MODE {ramp_pct}% | Target Spd: {target_v}"
-              elif self._driving:
+            elif self._driving:
                 header_color = (0, 130, 60)
                 header_text = f"AUTONOMOUS DRIVING ({self.global_lane_state}) | Spd: {target_v}"
 
-              cv2.rectangle(ui_img, (0, 0), (ui_w, 40), header_color, -1)
-              cv2.putText(ui_img, header_text, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255,255,255), 2)
+            cv2.rectangle(ui_img, (0, 0), (ui_w, 40), header_color, -1)
+            cv2.putText(ui_img, header_text, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255,255,255), 2)
 
-              LH  = 30   
-              y   = 60   
+            LH  = 30   
+            y   = 60   
 
-              def txt(img, label, val, x, y, color=(200,200,200), font_scale=0.6):
+            def txt(img, label, val, x, y, color=(200,200,200), font_scale=0.6):
                 cv2.putText(img, f"{label:<14s}{val}", (x, y), cv2.FONT_HERSHEY_SIMPLEX, font_scale, color, 1)
 
-              # --- 섹션 1. 현재 게인(Gain) 세팅 ---
-              cv2.putText(ui_img, "1. CURRENT TUNING PARAMS", (15, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,200,100), 2); y += LH
-              txt(ui_img, "Alpha (Pull)  ", f"{alpha_gain:.3f}", 20, y, (200,200,255)); y += LH
-              txt(ui_img, "Beta (Damp)   ", f"{beta_gain:.3f}", 20, y, (200,200,255)); y += LH
-              txt(ui_img, "Gamma (Curv) ", f"{gamma_gain:.3f}",  20, y, (200,200,255)); y += LH 
-              txt(ui_img, "Servo Trim    ", f"{servo_trim:+d} deg", 20, y, (200,200,255)); y += LH + 10
-              
-              cv2.line(ui_img, (10, y), (ui_w-10, y), (70,70,70), 1); y += 20
+            # --- 섹션 1. 현재 게인(Gain) 세팅 ---
+            cv2.putText(ui_img, "1. CURRENT TUNING PARAMS", (15, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,200,100), 2); y += LH
+            txt(ui_img, "Alpha (Pull)  ", f"{alpha_gain:.3f}", 20, y, (200,200,255)); y += LH
+            txt(ui_img, "Beta (Damp)   ", f"{beta_gain:.3f}", 20, y, (200,200,255)); y += LH
+            txt(ui_img, "Servo Trim    ", f"{servo_trim:+d} deg", 20, y, (200,200,255)); y += LH + 10
+            
+            cv2.line(ui_img, (10, y), (ui_w-10, y), (70,70,70), 1); y += 20
 
-              # --- 섹션 2. 차량 에러(Error) 지표 시각화 ---
-              cv2.putText(ui_img, "2. VEHICLE ERROR METRICS", (15, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,200,100), 2); y += LH
-              
-              txt(ui_img, "Cross Err (mm)", f"{crosstrack_error_mm:+6.1f}", 20, y, (0,255,255))
-              self.draw_bar(ui_img, 240, y-15, 300, 20, crosstrack_error_mm, -500, 500, (0,255,255), center_zero=True)
-              y += LH
-              
-              txt(ui_img, "Heading (deg) ", f"{heading_error_deg:+6.2f}", 20, y, (0,255,0))
-              self.draw_bar(ui_img, 240, y-15, 300, 20, heading_error_deg, -45, 45, (0,255,0), center_zero=True)
-              y += LH
-              
-              _cr = min(1.0, abs(curve_a_val) * 5000.0)
-              color_a = (0, 255, 0) if _cr < 0.2 else (0, 165, 255) if _cr < 0.6 else (0, 0, 255)
-              txt(ui_img, "Curve 'a' val ", f"{curve_a_val:+.6f}", 20, y, color_a)
-              self.draw_bar(ui_img, 240, y-15, 300, 20, curve_a_val * 5000.0, -1, 1, color_a, center_zero=True)
-              y += LH + 10
+            # --- 섹션 2. 차량 에러(Error) 지표 시각화 ---
+            cv2.putText(ui_img, "2. VEHICLE ERROR METRICS", (15, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,200,100), 2); y += LH
+            
+            txt(ui_img, "Cross Err (mm)", f"{crosstrack_error_mm:+6.1f}", 20, y, (0,255,255))
+            self.draw_bar(ui_img, 240, y-15, 300, 20, crosstrack_error_mm, -500, 500, (0,255,255), center_zero=True)
+            y += LH
+            
+            txt(ui_img, "Heading (deg) ", f"{heading_error_deg:+6.2f}", 20, y, (0,255,0))
+            self.draw_bar(ui_img, 240, y-15, 300, 20, heading_error_deg, -45, 45, (0,255,0), center_zero=True)
+            y += LH
+            
+            _cr = min(1.0, abs(curve_a_val) * 5000.0)
+            color_a = (0, 255, 0) if _cr < 0.2 else (0, 165, 255) if _cr < 0.6 else (0, 0, 255)
+            txt(ui_img, "Curve 'a' val ", f"{curve_a_val:+.6f}", 20, y, color_a)
+            self.draw_bar(ui_img, 240, y-15, 300, 20, curve_a_val * 5000.0, -1, 1, color_a, center_zero=True)
+            y += LH + 10
 
-              cv2.line(ui_img, (10, y), (ui_w-10, y), (70,70,70), 1); y += 20
+            cv2.line(ui_img, (10, y), (ui_w-10, y), (70,70,70), 1); y += 20
 
-              # --- 섹션 3. 조향 힘(Steering Forces) 밸런스 ---
-              cv2.putText(ui_img, "3. STEERING FORCE BALANCE", (15, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,200,100), 2); y += LH
-              
-              txt(ui_img, "Alpha Force   ", f"{alpha_term:+6.1f} deg", 20, y, (255,100,100))
-              self.draw_bar(ui_img, 240, y-15, 300, 20, alpha_term, -45, 45, (255,100,100), center_zero=True)
-              y += LH
-              
-              txt(ui_img, "Beta Force    ", f"{-beta_term:+6.1f} deg", 20, y, (100,100,255))
-              self.draw_bar(ui_img, 240, y-15, 300, 20, -beta_term, -45, 45, (100,100,255), center_zero=True)
-              y += LH
+            # --- 섹션 3. 조향 힘(Steering Forces) 밸런스 ---
+            cv2.putText(ui_img, "3. STEERING FORCE BALANCE", (15, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,200,100), 2); y += LH
+            
+            txt(ui_img, "Alpha Force   ", f"{alpha_term:+6.1f} deg", 20, y, (255,100,100))
+            self.draw_bar(ui_img, 240, y-15, 300, 20, alpha_term, -45, 45, (255,100,100), center_zero=True)
+            y += LH
+            
+            txt(ui_img, "Beta Force    ", f"{-beta_term:+6.1f} deg", 20, y, (100,100,255))
+            self.draw_bar(ui_img, 240, y-15, 300, 20, -beta_term, -45, 45, (100,100,255), center_zero=True)
+            y += LH
 
-              txt(ui_img, "Gamma Force   ", f"{-gamma_term:+6.1f} deg", 20, y, (100,220,180))
-              self.draw_bar(ui_img, 240, y-15, 300, 20, -gamma_term, -45, 45, (100,220,180), center_zero=True)
-              y += LH
-              txt(ui_img, "FINAL SERVO   ", f"{servo_angle:3d} deg", 20, y, (255,255,0), font_scale=0.7)
-              self.draw_bar(ui_img, 240, y-15, 300, 24, servo_angle - 90, -45, 45, (255,255,0), center_zero=True)
-              y += LH + 10
+            txt(ui_img, "FINAL SERVO   ", f"{servo_angle:3d} deg", 20, y, (255,255,0), font_scale=0.7)
+            self.draw_bar(ui_img, 240, y-15, 300, 24, servo_angle - 90, -45, 45, (255,255,0), center_zero=True)
+            y += LH + 10
 
-              cv2.line(ui_img, (10, y), (ui_w-10, y), (70,70,70), 1); y += 20
+            cv2.line(ui_img, (10, y), (ui_w-10, y), (70,70,70), 1); y += 20
 
-              # --- 섹션 4. 하드웨어 & 인식 상태 ---
-              cv2.putText(ui_img, "4. SYSTEM STATUS", (15, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,200,100), 2); y += LH
-              
-              tracking_color = (0,255,0)
-              if "WARNING" in tracking_status: tracking_color = (0,255,255)
-              elif "POOR" in tracking_status or "LOST" in tracking_status: tracking_color = (0,0,255)
-              
-              txt(ui_img, "Track Quality ", tracking_status, 20, y, tracking_color); y += LH
-              txt(ui_img, "Target Lane   ", f"{lane_side_status} ({status_near})", 20, y, (255,150,200)); y += LH
-              txt(ui_img, "CMD Velocity  ", f"{target_v}", 20, y, (0,255,180)); y += LH
-              
-              bat_color = (0,255,0) if self.arduino_bat_m >= 600 else (0,0,255)
-              txt(ui_img, "Motor Battery ", f"{self.arduino_bat_m:4d} mV", 20, y, bat_color)
+            # --- 섹션 4. 하드웨어 & 인식 상태 ---
+            cv2.putText(ui_img, "4. SYSTEM STATUS", (15, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,200,100), 2); y += LH
+            
+            tracking_color = (0,255,0)
+            if "WARNING" in tracking_status: tracking_color = (0,255,255)
+            elif "POOR" in tracking_status or "LOST" in tracking_status: tracking_color = (0,0,255)
+            
+            txt(ui_img, "Track Quality ", tracking_status, 20, y, tracking_color); y += LH
+            txt(ui_img, "Target Lane   ", f"{lane_side_status} ({status_near})", 20, y, (255,150,200)); y += LH
+            txt(ui_img, "CMD Velocity  ", f"{target_v}", 20, y, (0,255,180)); y += LH
+            
+            bat_color = (0,255,0) if self.arduino_bat_m >= 600 else (0,0,255)
+            txt(ui_img, "Motor Battery ", f"{self.arduino_bat_m:4d} mV", 20, y, bat_color)
 
-              cv2.imshow(self.win_info, ui_img)
-
-              # --- 디버그: 원본 카메라 뷰 & 마스크 창 ---
-              original_display = processed_raw.copy()
-              src_pts_int = np.int32(src_pts).reshape((-1, 1, 2))
-              cv2.polylines(original_display, [src_pts_int], True, (0, 255, 0), 2)
-              mask_display = cv2.resize(color_extracted, (640, 360), interpolation=cv2.INTER_LINEAR)
-              cv2.imshow(self.win_original, original_display)
-              cv2.imshow(self.win_mask, mask_display)
+            if self.win_visible.get(self.win_info, True):
+                cv2.imshow(self.win_info, ui_img)
 
             # =========================================================
-            # 메인 대시보드 표시 (항상 실행)
+
+            original_display = processed_raw.copy()
+            src_pts_int = np.int32(src_pts).reshape((-1, 1, 2))
+            cv2.polylines(original_display, [src_pts_int], True, (0, 255, 0), 2)
+
             out_display = cv2.resize(out_img, (self.output_w, self.output_h), interpolation=cv2.INTER_LINEAR)
-            cv2.imshow(self.win_dashboard, out_display)
+            mask_display = cv2.resize(color_extracted, (640, 360), interpolation=cv2.INTER_LINEAR)
+
+            if self.win_visible.get(self.win_original, True):
+                cv2.imshow(self.win_original, original_display)
+            cv2.imshow(self.win_dashboard, out_display)   # 메인 창은 항상 표시
+            if self.win_visible.get(self.win_mask, True):
+                cv2.imshow(self.win_mask, mask_display)
 
             raw_k = cv2.waitKey(1)
             k = raw_k & 0xFF
@@ -1487,6 +1502,8 @@ class DriverDashboardHorizon(Node):
                 self.save_trackbars()
             elif is_plain_key and (k == ord('l') or k == ord('L')):
                 self.load_trackbars()
+            elif is_plain_key and k in self._toggle_keys:
+                self._toggle_window(self._toggle_keys[k])
 
         try:
             cv2.destroyAllWindows()
