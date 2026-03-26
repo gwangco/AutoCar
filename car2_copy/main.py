@@ -13,13 +13,9 @@ class AutoLaneDriver(Node):
 
         # 1. 설정값 (640x360 해상도 기준)
         self.width = 640
-        self.height = 360
-        self.center_x = 352  # 화면 중앙 (기준점)
+        self.height = 480
+        self.center_x = 290  # 화면 중앙 (기준점)
 
-
-        # --- 제어 게인 ---
-        self.kp = 0.25       # 조향 민감도 (P-Gain)
-        # ----------------
 
 
         # 2. 차선 데이터 구독
@@ -39,44 +35,27 @@ class AutoLaneDriver(Node):
 
 
     def lane_callback(self, msg):
-        """차선 데이터 수신 시 호출"""
-        # 데이터 유효성 검사
-        if len(msg.data) < 3 or (msg.data[0] == 0.0 and msg.data[1] == 0.0 and msg.data[2] == 0.0):
+        if len(msg.data) < 6:
             return
 
+        # 근거리 fit1 계수만 사용
+        a1, b1, c1 = msg.data[0], msg.data[1], msg.data[2]
 
-        # 2차 다항식 계수 추출 (x = ay^2 + by + c)
-        a, b, c = msg.data
+        if a1 == 0.0 and b1 == 0.0 and c1 == 0.0:
+            return
 
+        # 기존 공식과 동일한 구조
+        q2=b1*50
+        q1=(c1 - self.center_x) * 5
+        servo_angle = 90 + q1 + q2
 
-        # 1. 차량 바로 앞(y=360)의 목표 차선 위치 계산
-        target_x = a * (self.height**2) + b * self.height + c
+        servo_angle = int(np.clip(servo_angle, 45, 135))
+        print(q)
+        velocity = 0
+       # print(c1)
 
-
-        # 2. 오차 계산 (중앙 320에서 얼마나 벗어났는가?)
-        error = target_x - self.center_x
-
-
-        # 3. 조향각(Servo) 계산 (90도 중심)
-        servo_angle = 90 + (error * self.kp)
-        servo_angle = int(np.clip(servo_angle, 60, 120)) 
-
-
-        # 4. 속도 고정 (요청하신 대로 100 설정)
-        velocity = 3000
-
-
-        # --- [추가] 터미널 데이터 출력 ---
-        log_msg = (f"\n[LANE DATA]\n"
-                   f"   Coeffs (a,b,c): {a:.6f}, {b:.4f}, {c:.2f}\n"
-                   f"   Target X      : {target_x:.1f} px\n"
-                   f"   Error         : {error:.1f} px\n"
-                   f"   Final Servo   : {servo_angle} deg")
-        self.get_logger().info(log_msg)
-
-
-        # 5. 명령 전송
         self.publish_cmd(velocity, servo_angle)
+
 
 
     def publish_cmd(self, v, a):

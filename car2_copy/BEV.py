@@ -45,14 +45,14 @@ class LaneDetectorBEV(Node):
         # 3. 구독 및 발행 설정
         # 카메라 구독
         self.sub_cam = self.create_subscription(
-            CompressedImage, 'image_raw/compressed1', self.process_image, qos_profile
+            CompressedImage, 'image_raw/compressed2', self.process_image, qos_profile
         )
 
         # 결과 영상 발행 (결과 화면을 토픽으로 송신)
-        self.pub_lane_img = self.create_publisher(Image, 'lane_detection/output_img', 10)
+        self.pub_lane_img = self.create_publisher(Image, 'lane_detection/output_img2', 10)
 
         # 차선 데이터 발행 (계수 [L_a, L_b, L_c, R_a, R_b, R_c] 송신)
-        self.pub_lane_data = self.create_publisher(Float32MultiArray, 'lane_detection/data', 10)
+        self.pub_lane_data = self.create_publisher(Float32MultiArray, 'lane_detection/data2', 10)
 
     def process_image(self, data):
         # 이미지 디코딩 및 리사이즈

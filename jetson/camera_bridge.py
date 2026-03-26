@@ -15,14 +15,14 @@ class JetsonGPUCamera(Node):
         # 3. BGRx -> BGR 변환까지 GPU 단에서 처리하여 전송
         pipeline = (
             "nvarguscamerasrc ! "
-            "video/x-raw(memory:NVMM), width=1280, height=720, format=NV12, framerate=30/1 ! "
-            "nvvidconv flip-method=2 ! video/x-raw, width=960, height=540, format=BGRx ! "
+            "video/x-raw(memory:NVMM), width=1280, height=960, format=NV12, framerate=30/1 ! "
+            "nvvidconv flip-method=2 ! video/x-raw, width=640, height=480, format=BGRx ! "
             "videoconvert ! video/x-raw, format=BGR ! appsink drop=True"
         )
         
         self.cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
         self.timer = self.create_timer(0.033, self.timer_callback)
-        self.get_logger().info('젯슨: GPU 리사이즈 가속 파이프라인 시작 (960x540)')
+        self.get_logger().info('젯슨: GPU 리사이즈 가속 파이프라인 시작 (640x480)')
 
     def timer_callback(self):
         ret, frame = self.cap.read()
