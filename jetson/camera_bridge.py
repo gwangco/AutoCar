@@ -7,7 +7,7 @@ import numpy as np
 class JetsonGPUCamera(Node):
     def __init__(self):
         super().__init__('jetson_gpu_camera_node')
-        self.publisher_ = self.create_publisher(CompressedImage, 'image_raw/compressed', 10)
+        self.publisher_ = self.create_publisher(CompressedImage, 'image_raw/compressed2', 10)
         
         # [GPU 가속 최적화 파이프라인]
         # 1. nvarguscamerasrc: 카메라 데이터를 GPU 메모리로 바로 로드

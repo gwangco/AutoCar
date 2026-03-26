@@ -167,7 +167,7 @@ class DriverDashboardHorizon(Node):
         }
 
         cv2.namedWindow(self.win_dashboard, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(self.win_dashboard, 1280, 720)
+        cv2.resizeWindow(self.win_dashboard, 320, 200)
         cv2.namedWindow(self.win_original, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(self.win_original, 640, 480)
         cv2.namedWindow(self.win_tuning, cv2.WINDOW_NORMAL)

@@ -82,7 +82,7 @@ bool TimerHandler0(struct repeating_timer *t) {
   cur_pwm = (int)(ff + (Kp * err) + (Ki * err_int) + (Kd * (err - prev_err)));
   prev_err = err;
 
-  write_motor_pwm(cur_pwm);
+  write_motor_pwm(target_v);
   return true;
 }
 
